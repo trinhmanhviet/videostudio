@@ -101,6 +101,28 @@ class EditorTests(unittest.TestCase):
             frozen=child['checkpoints']['images']['scenes'][0]['path'];e.replace(j['id'],v['scenes'][0]['scene_id'],picture('yellow'),'cover',a['version'])
             self.assertEqual(s.get(child['id'])['checkpoints']['images']['scenes'][0]['path'],frozen)
             self.assertEqual((Path(j['output'])/'video.mp4').read_bytes(),b'original-mp4-fixture')
+    def test_export_still_works_when_the_finished_video_left_the_computer(self):
+        # Vlad video, 2026-11-30: the finished mp4 had moved to Drive and "Xuất video mới" stopped with Errno 2.
+        with tempfile.TemporaryDirectory() as t:
+            s,j=ready_job(t);e=self.editor(s);(Path(j['output'])/'video.mp4').unlink()
+            v=e.view(j['id']);child=e.export(j['id'],v['version'],'moved-video',False)
+            self.assertNotIn('reuse_audio',child['checkpoints']['images'])            # sound mixed again from speech + music
+            self.assertEqual(child['checkpoints']['speech'],j['checkpoints']['speech'])
+            self.assertEqual(child['checkpoints']['music'],j['checkpoints']['music'])
+    def test_h3_export_carries_clips_prompts_retakes_and_seeds(self):
+        with tempfile.TemporaryDirectory() as t:
+            s,j=ready_job(t);e=self.editor(s)
+            with s.db() as c:c.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(dict(j['request'],motion_mode='h3')),j['id']))
+            motion=Path(j['output'])/'motion';motion.mkdir()
+            for name,data in (('scene-0000-abc.mp4',b'clip'),('scene-0000-abc.json','{}'),('action-prompts.json','{}'),('overrides.json','{}'),('scene-0000-abc-held-3500.png',b'png'),('overrides.json.part','x')):
+                (motion/name).write_bytes(data if isinstance(data,bytes) else data.encode())
+            v=e.view(j['id']);child=e.export(j['id'],v['version'],'h3-export',False)
+            copied=sorted(p.name for p in (Path(child['output'])/'motion').iterdir())
+            self.assertEqual(copied,['action-prompts.json','overrides.json','scene-0000-abc-held-3500.png','scene-0000-abc.json','scene-0000-abc.mp4'])
+            self.assertEqual(child['checkpoints']['images']['motion_seed_job'],j['id'])
+            with s.db() as c:c.execute("UPDATE jobs SET state='failed' WHERE id=?",(child['id'],))   # the new video settled
+            grandchild=e.export(child['id'],e.view(child['id'])['version'],'h3-export-2',False)
+            self.assertEqual(grandchild['checkpoints']['images']['motion_seed_job'],j['id'])   # the first video's seeds, not the child's
     def test_stale_write_and_export_are_rejected(self):
         with tempfile.TemporaryDirectory() as t:
             s,j=ready_job(t);e=self.editor(s);v=e.view(j['id']);e.set_mode(j['id'],'careful',v['version'])

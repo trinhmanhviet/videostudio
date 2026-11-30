@@ -118,6 +118,7 @@ class CaptionFileTests(unittest.TestCase):
             self.assertFalse((Path(folder) / 'subtitles-ngang.ass').exists())
         for words in ('Xin chào các bạn', 'Hello everyone', 'Tiêu đề'):
             self.assertIn(words, doc)
+        self.assertIn(r'Xin chào các bạn\N{\fs45}\h\N{\fs', doc)   # a blank gap line between Vietnamese and English
 
     def test_count_mismatch_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(ValueError):

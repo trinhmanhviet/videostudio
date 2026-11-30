@@ -45,3 +45,36 @@ class SpeechPipelineBatchTests(unittest.TestCase):
                 self.assertEqual(Worker.sizes,[33,512])
                 self.assertEqual((root/'speech-0000.wav').read_bytes(),original)
                 self.assertEqual(len(second['utterances']),3)
+
+    def test_a_long_sentence_split_for_captions_is_spoken_whole(self):
+        # Viking video, 2026-11-30: the caption pieces of one sentence were read one by one, pausing mid-phrase.
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);Worker.calls=[];Worker.sizes=[]
+            pipeline=Pipeline(SimpleNamespace(root=root,selected=lambda _:dict(id='voice',kind='preset')))
+            pieces=['Đứng trấn ngay nút cổ chai ấy,','gã Na Uy vung cây rìu cán dài hai tay bổ đôi cả',
+                    'khiên gỗ lẫn mũ sắt bất kỳ ai bước qua lằn ranh.','Hết tốp này tới tốp khác gục xuống.']
+            job={'id':'job','output':str(root),'request':{'voice_id':'voice'},'checkpoints':{'script':{'scenes':[
+                {'scene_id':'s1','narration_lines':pieces},{'scene_id':'s2','narration_lines':['Cảnh sau chưa hết câu']}]}}}
+            with patch('videostudio.providers.SpeechJob',Worker):
+                speech=pipeline._speech_attempt(job,lambda:None,root)
+            self.assertEqual(Worker.calls,[[' '.join(pieces[:3]),pieces[3],'Cảnh sau chưa hết câu']])
+            utterances=speech['utterances']
+            self.assertEqual([u['narration'] for u in utterances],pieces+['Cảnh sau chưa hết câu'])   # captions keep their pieces
+            self.assertEqual([u['speech_unit'] for u in utterances],[0,0,0,1,2])
+            first=utterances[:3]
+            self.assertAlmostEqual(first[0]['start'],0);self.assertAlmostEqual(first[-1]['end'],.5)
+            words=[len(p.split()) for p in pieces[:3]]
+            for utterance,count in zip(first,words):
+                self.assertAlmostEqual(utterance['duration'],.5*count/sum(words))
+            self.assertEqual([u['start'] for u in speech['scenes']],[0,1.])
+            listing=(root/'speech-concat.txt').read_text().splitlines()
+            self.assertEqual(len(listing),3)                                                             # each sound file once
+
+    def test_speech_units_join_pieces_until_a_sentence_ends(self):
+        from videostudio.providers import speech_units
+        units=speech_units([{'narration_lines':['Một câu ngắn.','Câu dài bị chia,','ở đây (có bản chép là','chậu gỗ) thả trôi.']},
+                            {'narration':'Lời đọc “trong ngoặc.”'}])
+        self.assertEqual([u['text'] for u in units],['Một câu ngắn.','Câu dài bị chia, ở đây (có bản chép là chậu gỗ) thả trôi.','Lời đọc “trong ngoặc.”'])
+        self.assertEqual([[i for i,_ in u['lines']] for u in units],[[0],[1,2,3],[0]])
+        heading=speech_units([{'narration_lines':['Trương Phi của Na Uy','Tại sao lại gọi thế?','Khi lính Viking còn','đang ngơ ngác, mọi chuyện đã muộn.']}])
+        self.assertEqual([u['text'] for u in heading],['Trương Phi của Na Uy','Tại sao lại gọi thế?','Khi lính Viking còn đang ngơ ngác, mọi chuyện đã muộn.'])

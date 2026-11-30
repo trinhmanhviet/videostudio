@@ -28,7 +28,7 @@
     }
     if(item.speech_batch_size!=null){const size=Number(item.speech_batch_size);if(!Number.isInteger(size)||size<1||size>512)throw Error('Batch giọng đọc mục '+(index+1)+' phải là số nguyên từ 1 đến 512.');result.speech_batch_size=size;}
     if(item.image_provider!=null){if(!['comfy','flow','chatgpt','meta'].includes(item.image_provider))throw Error('Dịch vụ ảnh mục '+(index+1)+' không hợp lệ.');result.image_provider=item.image_provider;}
-    for(const [key,values] of [['speech_engine',['vieneu','khanhtts']],['speech_rhythm',['natural','story']]])if(item[key]!=null){if(!values.includes(item[key]))throw Error('Thiết lập '+key+' của mục '+(index+1)+' không hợp lệ.');result[key]=item[key];}
+    for(const [key,values] of [['speech_engine',['vieneu','khanhtts']],['speech_rhythm',['natural','story']],['motion_mode',['still','h3']]])if(item[key]!=null){if(!values.includes(item[key]))throw Error('Thiết lập '+key+' của mục '+(index+1)+' không hợp lệ.');result[key]=item[key];}
     if(item.khanh_steps!=null){if(![16,32].includes(item.khanh_steps))throw Error('KhanhTTS hỗ trợ 16 hoặc 32 bước.');result.khanh_steps=item.khanh_steps;}
     if(item.speech_speed!=null){if(typeof item.speech_speed!=='number'||!Number.isFinite(item.speech_speed)||item.speech_speed<.5||item.speech_speed>2)throw Error('Tốc độ đọc phải từ 0,5 đến 2.');result.speech_speed=item.speech_speed;}
     if(item.speech_reference_text!=null){if(typeof item.speech_reference_text!=='string'||!item.speech_reference_text.trim()||item.speech_reference_text.length>10000)throw Error('Lời mẫu tham chiếu không hợp lệ.');result.speech_reference_text=item.speech_reference_text.trim();}
@@ -118,7 +118,7 @@
   const keptFor = item => isStory(item) ? STORY_KEPT_LABELS : KEPT_LABELS;
   const QUEUE_ACTIVE = ['running','dispatching','queued','retrying'], QUEUE_WAITING = ['pending','waiting'];
   const QUEUE_ATTENTION = ['failed','awaiting_visual_review','awaiting_flow_account'];
-  const RERUN_FIELDS = ['voice_id','speech_batch_size','speech_engine','khanh_steps','speech_rhythm','speech_speed','speech_reference_text','duration_seconds','music_volume','pitch','quality_mode','image_provider','flow_batch_size','meta_batch_size','text_provider','edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled'];
+  const RERUN_FIELDS = ['voice_id','speech_batch_size','speech_engine','khanh_steps','speech_rhythm','speech_speed','speech_reference_text','duration_seconds','music_volume','pitch','quality_mode','image_provider','flow_batch_size','meta_batch_size','text_provider','edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled','motion_mode'];
   const contentKey = item => String(item.content || '').replace(/\s+/g,' ').trim();
   // items arrive in run order. A failure whose story was queued again later is history, not work to do.
   function queueGroups(items) {
@@ -352,7 +352,7 @@
     const speechSize=Number(row.speech_batch_size??256);if(!Number.isInteger(speechSize)||speechSize<1||speechSize>512)throw Error('Batch giọng đọc phải là số nguyên từ 1 đến 512.');
     const name=(row.title.trim()||text.split('\n')[0]).slice(0,80).trim();
     const provider=row.style==='meme'?'comfy':(row.image_provider||'comfy');
-    const defaults={duration_seconds:duration,voice_id:row.voice,speech_batch_size:speechSize,speech_engine:row.speech_engine||'vieneu',khanh_steps:Number(row.khanh_steps||32),speech_rhythm:row.speech_rhythm||'natural',speech_speed:Number(row.speech_speed)||1,...(row.speech_reference_text?{speech_reference_text:row.speech_reference_text}:{}),text_provider:row.text_provider||'chatgpt',image_provider:provider,flow_batch_size:provider==='flow'?Number(row.flow_batch_size??1):1,...(provider==='meta'?{meta_batch_size:Number(row.meta_batch_size??8)}:{}),music_volume:row.style==='meme'?0:(row.music_volume??0.35),pitch:row.pitch??0,quality_mode:row.quality_mode||'quick'};
+    const defaults={duration_seconds:duration,voice_id:row.voice,speech_batch_size:speechSize,speech_engine:row.speech_engine||'vieneu',khanh_steps:Number(row.khanh_steps||32),speech_rhythm:row.speech_rhythm||'natural',speech_speed:Number(row.speech_speed)||1,...(row.speech_reference_text?{speech_reference_text:row.speech_reference_text}:{}),text_provider:row.text_provider||'chatgpt',image_provider:provider,flow_batch_size:provider==='flow'?Number(row.flow_batch_size??1):1,...(provider==='meta'?{meta_batch_size:Number(row.meta_batch_size??8)}:{}),music_volume:row.style==='meme'?0:(row.music_volume??0.35),pitch:row.pitch??0,quality_mode:row.quality_mode||'quick',...(row.style!=='meme'&&row.motion_mode==='h3'?{motion_mode:'h3'}:{})};
     for(const field of ['edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled'])if(row[field]!=null)defaults[field]=row[field];
     return {project:name,style:row.style,input_mode:row.input,defaults,items:[{text,title:name}],...(row.title.trim()?{}:{auto_name:true})};
   }
@@ -420,12 +420,15 @@
     clearTimeout(state.socialTimer);
     let data;try{data=await request('/api/social/imports');}catch{return;}
     if(!list.isConnected&&state.page!=='batch')return;
-    list.replaceChildren(...data.items.slice(0,6).map(item=>{
+    // Only what still needs the owner: posts being read and posts that failed. A finished post is already in Hàng đợi,
+    // so it leaves this box (owner, 2026-11-30: "xử lý xong thì cũng biến mất đi").
+    list.replaceChildren(...data.items.filter(item=>item.state!=='done').slice(0,6).map(item=>{
       const row=el('div','studio-social-item is-'+item.state);
       const facts=[item.author,item.characters?item.characters.toLocaleString('vi-VN')+' ký tự':'',item.pictures?item.pictures+' ảnh':'',item.frames?item.frames+' khung hình video':'',item.real_pictures!=null?(item.real_pictures>=3?item.real_pictures+' ảnh thật cho video':'ít ảnh thật, video sẽ vẽ ảnh'):''].filter(Boolean).join(' · ');
       append(row,append(el('div','studio-social-head'),el('strong','',item.title||item.url),el('span','studio-social-state',item.step)),
         facts?el('span','sc-muted',facts):null,item.error?el('p','studio-social-error',item.error):null,
-        item.state==='done'?button('Mở Hàng đợi',()=>navigate('queue'),'secondary'):null);
+        ['reading','analysing'].includes(item.state)?null:button('Xoá',async()=>{
+          try{await request('/api/social/imports/'+encodeURIComponent(item.id),{method:'DELETE'});await drawSocial(list);}catch(error){toast(error.message);}},'secondary'));
       return row;}));
     if(data.items.some(item=>['queued','reading','analysing'].includes(item.state)))state.socialTimer=setTimeout(()=>{if(list.isConnected)drawSocial(list);},4000);
   }

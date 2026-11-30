@@ -23,6 +23,8 @@ DOC_CAPTION_TOP = 1236
 DOC_TITLE_CENTER = 265
 ENGLISH_SIZE = 44  # below the Vietnamese 52
 ENGLISH_COLUMNS = 42
+# An empty line this tall (ASS font size) separates the English from the Vietnamese (owner, 2026-11-30: they sat too close).
+ENGLISH_GAP = 45
 
 _STYLE_FORMAT = ('Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, '
                  'StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding')
@@ -153,7 +155,8 @@ def _dialogue(start, stop, style, text):
 def _caption(vietnamese, english, size, columns):
     first = r'\N'.join(vietnamese)
     second = r'\N'.join(balanced_lines(english, columns))
-    return first + r'\N{\fs' + str(_english_size(english, size)) + ENGLISH_COLOUR + '}' + second
+    gap = r'\N{\fs' + str(ENGLISH_GAP) + r'}\h'
+    return first + gap + r'\N{\fs' + str(_english_size(english, size)) + ENGLISH_COLOUR + '}' + second
 
 
 def write_two_formats(cues, english, short_title, seconds, folder):

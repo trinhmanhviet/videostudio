@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import Response, FileResponse
 from PIL import Image
 
@@ -165,14 +165,20 @@ class JobDetails:
                     media[stage].append({'name': path.name, 'url': f'{prefix}/assets/{stage}/{index}', 'kind': path.suffix.lower()[1:]})
                 except (ValueError, OSError, KeyError, TypeError):
                     pass
+        motion = job['request'].get('motion_mode') == 'h3' and not meme
+        if motion:
+            from .motion_clips import scene_clips
+            for scene, clip in zip(scenes, scene_clips(root, len(scenes))):
+                scene.update(motion_url=f'{prefix}/motion/{scene["index"]}?v={clip["sha256"][:12]}' if clip['clip'] else None,
+                             motion_prompt=clip['prompt'], motion_retake=clip['retake'], motion_retake_prompt=clip['retake_prompt'])
         partial = 'images' not in job.get('checkpoints', {})
-        return {'job_id': jid, 'scenes': scenes, 'image_count': sum(bool(s['image_url']) for s in scenes),
+        return {'job_id': jid, 'scenes': scenes, 'motion': motion, 'image_count': sum(bool(s['image_url']) for s in scenes),
                 'partial': partial, 'editable': False, 'media': media,
                 'editor_url': '/meme-editor?job=' + quote(jid, safe='') if meme else None,
                 'unavailable_reason': 'Hoàn tất bước lời đọc và hình ảnh trước khi sửa từng cảnh. Tiếp tục tác vụ sẽ xử lý các ảnh còn thiếu; không chỉ riêng cảnh đang chọn.' if partial and not meme else None}
 
 
-def register_job_details_routes(app, store, scene_editor=None, same_origin=None):
+def register_job_details_routes(app, store, scene_editor=None, same_origin=None, motion_jobs=None):
     """Register additive GET-only routes; the editor argument is integration-compatible."""
     service = JobDetails(store)
 
@@ -184,11 +190,50 @@ def register_job_details_routes(app, store, scene_editor=None, same_origin=None)
 
     @app.get('/api/jobs/{job_id}/details')
     def details(job_id: str):
-        return call(service.snapshot, job_id)
+        view = call(service.snapshot, job_id)
+        if view.get('motion') and motion_jobs:
+            tasks = motion_jobs.latest(job_id)
+            for scene in view['scenes']:
+                scene['motion_task'] = tasks.get(scene['index'])
+        return view
 
     @app.get('/api/jobs/{job_id}/details/images/{index}')
     def image(job_id: str, index: int):
         return Response(call(service.image_bytes, job_id, index), media_type='image/png', headers={'Cache-Control': 'no-store'})
+
+    def motion_clip(job_id, index):
+        job, root = service._job(job_id)
+        if job['request'].get('motion_mode') != 'h3': raise ValueError('No motion clips')
+        from .motion_clips import scene_clips
+        scenes = service._scenes(job)
+        if type(index) is not int or not 0 <= index < len(scenes): raise ValueError('No such scene')
+        clip = scene_clips(root, len(scenes))[index]['clip']
+        if not clip: raise ValueError('No clip yet')
+        path = Path(clip).resolve()
+        if not path.is_relative_to((root / 'motion').resolve()): raise ValueError('Clip outside the video folder')
+        return path
+
+    @app.get('/api/jobs/{job_id}/details/motion/{index}')
+    def motion(job_id: str, index: int):
+        return FileResponse(call(motion_clip, job_id, index), media_type='video/mp4', headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/jobs/{job_id}/details/motion/{index}/retake')
+    def retake(job_id: str, index: int, data: dict, request: Request):
+        """Owner: make this scene's clip again (optionally from their own prompt) at the next "Xuất video mới"."""
+        if same_origin: same_origin(request)
+        prompt = data.get('prompt') if isinstance(data, dict) else None
+        if prompt is not None and (not isinstance(prompt, str) or len(prompt) > 4000): raise HTTPException(422, 'Lời nhắc tối đa 4000 ký tự')
+
+        def save():
+            job, root = service._job(job_id)
+            if job['request'].get('motion_mode') != 'h3': raise ValueError('Video này không dùng chuyển động thật')
+            if type(index) is not int or not 0 <= index < len(service._scenes(job)): raise ValueError('No such scene')
+            if motion_jobs: return motion_jobs.start(job_id, index, prompt)   # made now, watched here before approving
+            from .motion_clips import request_retake
+            return request_retake(root / 'motion', index, prompt)
+        try: return save()
+        except KeyError: raise HTTPException(404, 'Job not found')
+        except ValueError as error: raise HTTPException(409, str(error))
 
     @app.get('/api/jobs/{job_id}/details/assets/{stage}/{index}')
     def asset(job_id: str, stage: str, index: int):

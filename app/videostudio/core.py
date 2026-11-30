@@ -98,7 +98,7 @@ def validate_request(data):
 
     required={'idea','voice_id','duration_seconds'}
 
-    allowed={'idea','voice_id','duration_seconds','project','music_volume','pitch','quality_mode','image_provider','image_pool','workflow_mode','meme_engine','meme_input_mode','content_style','flow_batch_size','meta_batch_size','speech_batch_size','text_provider','workflow','edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled','speech_engine','khanh_steps','speech_rhythm','speech_speed','speech_reference_text','story_snapshot'}
+    allowed={'idea','voice_id','duration_seconds','project','music_volume','pitch','quality_mode','image_provider','image_pool','workflow_mode','meme_engine','meme_input_mode','content_style','flow_batch_size','meta_batch_size','speech_batch_size','text_provider','workflow','edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled','speech_engine','khanh_steps','speech_rhythm','speech_speed','speech_reference_text','story_snapshot','motion_mode'}
 
     if not isinstance(data,dict) or not required.issubset(set(data)) or not set(data).issubset(allowed):
 
@@ -130,6 +130,12 @@ def validate_request(data):
     if mode=='story_narration' and (not isinstance(data['story_snapshot'],str) or not re.fullmatch(r'[0-9a-f]{64}',data['story_snapshot'])):raise ValueError('Invalid story_snapshot')
 
     if mode=='meme' and not 15<=d<=600:raise ValueError('Video meme dài 15–600 giây')
+
+    # Chuyển động thật (motion_clips.py): 'still' is the usual pan/zoom; 'h3' turns each scene picture into an H3 clip.
+    # Only scene-picture videos (news/case); omitted means 'still', so older payloads stay identical.
+    if 'motion_mode' in data:
+        if data['motion_mode'] not in ('still','h3'):raise ValueError('motion_mode must be still or h3')
+        if data['motion_mode']=='h3' and mode in ('story_narration','meme'):raise ValueError('Chuyển động thật chỉ dùng cho video tin tức/vụ án')
 
     if 'meme_input_mode' in data and (mode!='meme' or not isinstance(data['meme_input_mode'],str) or data['meme_input_mode'] not in ('script','idea')):
         raise ValueError('meme_input_mode requires meme mode and must be script or idea')

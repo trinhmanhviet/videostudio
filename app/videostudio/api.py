@@ -24,6 +24,8 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
     scene_editor=SceneEditor(store);pipeline.scene_editor=scene_editor
     from .scene_images import SceneImageJobs
     image_jobs=SceneImageJobs(store,scene_editor);image_jobs.pipeline=pipeline
+    from .scene_motion import SceneMotionJobs
+    motion_jobs=SceneMotionJobs(store,scene_editor,pipeline)  # "Tạo lại video cảnh này": one H3 clip, same worker lock
     from .flow_account import FlowAccountService
     flow_accounts=FlowAccountService(store,scene_editor)
     pipeline.flow_accounts=flow_accounts
@@ -33,6 +35,7 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
             states="('running')" if flow_accounts.blocks_workers() else "('queued','running','retrying')"
             count=connection.execute('SELECT COUNT(*) FROM jobs WHERE state IN '+states).fetchone()[0]
             count+=connection.execute("SELECT COUNT(*) FROM scene_image_tasks WHERE state IN ('queued','running')").fetchone()[0]
+            count+=connection.execute("SELECT COUNT(*) FROM scene_motion_tasks WHERE state IN ('queued','running')").fetchone()[0]
             if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_studio_tasks'").fetchone():
                 count+=connection.execute("SELECT COUNT(*) FROM voice_studio_tasks WHERE state IN ('queued','running')").fetchone()[0]
             if connection.execute("SELECT 1 FROM worker_lock WHERE owner LIKE 'voice-clone-%' AND expires>?",(time.time(),)).fetchone():count+=1
@@ -56,7 +59,7 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
                     except Exception:
                         import logging
                         logging.getLogger(__name__).exception('Factory admission tick failed; existing jobs continue')
-                did=image_jobs.step(worker.owner) or worker.step() or (voice_studio.step(worker.owner) if voice_studio else False)
+                did=image_jobs.step(worker.owner) or motion_jobs.step(worker.owner) or worker.step() or (voice_studio.step(worker.owner) if voice_studio else False)
             except Exception:did=False
             finally:working.clear()
             if not did:stop.wait(.5)
@@ -565,7 +568,7 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
     from .editor_api import register_editor_routes
     register_editor_routes(app,store,scene_editor,same_origin,public_job,image_jobs)
     from .job_details import register_job_details_routes
-    register_job_details_routes(app,store,scene_editor,same_origin)
+    register_job_details_routes(app,store,scene_editor,same_origin,motion_jobs)
     from .workflow_api import register_workflow_routes
     register_workflow_routes(app,store,same_origin)
     from .edit_plan_api import register_edit_plan_routes

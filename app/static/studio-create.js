@@ -3,7 +3,7 @@
   'use strict';
   const DRAFT_KEY = 'videostudio.create.draft.v1';
   const LAST_KEY = 'videostudio.batch.last';
-  const DEFAULTS = Object.freeze({style:'case',input:'script',voice:'',image_provider:'comfy',speech_engine:'vieneu',speech_batch_size:256,khanh_steps:32,speech_rhythm:'natural',speech_speed:1,duration_mode:'auto',seconds:1,unit:'60'});
+  const DEFAULTS = Object.freeze({style:'case',input:'script',voice:'',image_provider:'comfy',motion_mode:'still',speech_engine:'vieneu',speech_batch_size:256,khanh_steps:32,speech_rhythm:'natural',speech_speed:1,duration_mode:'auto',seconds:1,unit:'60'});
   const TRANSIENT = new Set(['key','title','text','error','uncertain','submitted_duration_seconds','selected']);
   const uuid = () => global.crypto.randomUUID();
   const fallbackEstimate = text => Math.max(0, Math.ceil((String(text || '').match(/\S+/g) || []).length / 4.2));
@@ -102,6 +102,8 @@
     const engineOptions = [['vieneu','VieNeu'],['khanhtts','KhanhTTS']];
     const imageOptions = [['comfy','ComfyUI'],['flow','Google Flow'],['chatgpt','ChatGPT'],['meta','Meta AI']];
     const rhythmOptions = [['natural','Tự nhiên'],['story','Kể chuyện']];
+    // Chuyển động thật: each scene picture becomes a MiniMax H3 clip (about 3 minutes per 5 seconds of video).
+    const motionOptions = [['still','Ảnh lia/zoom'],['h3','Chuyển động thật (H3)']];
     let storage, common = {...DEFAULTS}, selected = new Set(), activeKey, editorKey, importing = false, destroyed = false, draggedKey;
     try { storage = options.storage || global.localStorage; common = {...common,...JSON.parse(storage?.getItem(LAST_KEY) || '{}')}; } catch { /* Storage may be disabled by the browser. */ }
     let restored;
@@ -241,7 +243,7 @@
         field(target,'speech_reference_text','Lời trong mẫu giọng clone',null,{type:'text',maxlength:10000,placeholder:'Dán đúng lời của bản thu tham chiếu'}));
       details.append(grid);return details;
     }
-    append(commonFields,field('common','style','Phong cách',styles),field('common','speech_engine','Bộ đọc',engineOptions),voiceField('common'),field('common','image_provider','Hình ảnh',imageOptions));
+    append(commonFields,field('common','style','Phong cách',styles),field('common','speech_engine','Bộ đọc',engineOptions),voiceField('common'),field('common','image_provider','Hình ảnh',imageOptions),field('common','motion_mode','Chuyển động',motionOptions));
     const commonBottom=node('div','sc-common-bottom');
     const apply=button('Áp dụng cho các mục đã chọn',()=>{
       const chosenRows=state.batchRows.filter(row=>selected.has(row.key));const active=rowForActive();
@@ -278,7 +280,7 @@
     append(listPanel,append(node('div','sc-panel-heading'),listHeading),list,node('p','sc-list-hint sc-muted','↕ Kéo để đổi thứ tự chạy · hoặc dùng nút ↑ ↓'));
     const editorPanel=node('section','sc-panel sc-editor-panel');const editorHeading=node('h2');
     const rowSettings=node('details','sc-row-settings');const settingsSummary=node('summary','','Cài đặt riêng');rowSettings.append(settingsSummary);const rowSettingsGrid=node('div','sc-row-settings-grid');rowSettings.append(rowSettingsGrid);
-    append(rowSettingsGrid,field('row','style','Phong cách',styles),field('row','speech_engine','Bộ đọc',engineOptions),voiceField('row'),field('row','image_provider','Hình ảnh',imageOptions),field('row','speech_rhythm','Nhịp đọc',rhythmOptions),advancedFields('row'));
+    append(rowSettingsGrid,field('row','style','Phong cách',styles),field('row','speech_engine','Bộ đọc',engineOptions),voiceField('row'),field('row','image_provider','Hình ảnh',imageOptions),field('row','motion_mode','Chuyển động',motionOptions),field('row','speech_rhythm','Nhịp đọc',rhythmOptions),advancedFields('row'));
     const editorBody=node('div','sc-editor-body');
     const titleLabel=node('label','sc-field');titleLabel.append(node('span','','Tiêu đề'));const editorTitle=node('input');editorTitle.type='text';editorTitle.maxLength=200;editorTitle.placeholder='Tên video (để trống: AI tự đặt)';titleLabel.append(editorTitle);editorTitle.oninput=()=>edit(rowForActive(),{title:editorTitle.value});
     const textLabel=node('label','sc-field sc-text-field');textLabel.append(node('span','','Kịch bản / ý tưởng'));const editorText=node('textarea');editorText.maxLength=100000;editorText.placeholder='Dán lời đọc hoặc ý tưởng của bạn…';textLabel.append(editorText);editorText.oninput=()=>edit(rowForActive(),{text:editorText.value});
@@ -338,7 +340,7 @@
     function syncFields(target,records,value) {
       for(const [key,record] of records) {
         const disabled=target==='row'?locked(value):busy();
-        if(key!=='seconds')syncControl(record,value[key],disabled || key==='image_provider'&&value.style==='meme');
+        if(key!=='seconds')syncControl(record,key==='motion_mode'?(value.style==='meme'?'still':value.motion_mode||'still'):value[key],disabled || (key==='image_provider'||key==='motion_mode')&&value.style==='meme');
         if(key==='khanh_steps')record.wrapper.hidden=value.speech_engine!=='khanhtts';
         if(key==='speech_reference_text')record.wrapper.hidden=value.speech_engine!=='khanhtts'||!String(value.voice||'').startsWith('clone:');
         if(key==='seconds') {
@@ -364,7 +366,7 @@
         const check=node('input');check.type='checkbox';check.checked=selected.has(row.key);check.setAttribute('aria-label',`Chọn video ${index+1}`);check.onchange=()=>{if(check.checked)selected.add(row.key);else selected.delete(row.key);refresh(false);};
         const open=button('',()=>{activeKey=row.key;refresh();},'sc-script-open');open.setAttribute('aria-label',`Sửa video ${index+1}: ${titleFor(row,index)}`);open.setAttribute('aria-pressed',String(row.key===activeKey));
         const rowMetrics=metrics(row.text);const seconds=row.uncertain&&row.submitted_duration_seconds?row.submitted_duration_seconds:Number(row.seconds)*Number(row.unit);
-        append(open,node('strong','',`${String(index+1).padStart(2,'0')}  ${titleFor(row,index)}`),node('span','sc-muted',`${rowMetrics.words.toLocaleString('vi-VN')} từ · ≈ ${Number.isFinite(seconds)?durationText(seconds):'chưa có độ dài'} · ${labelFor(styles,row.style)}`),node('span','sc-row-chip',`${voiceName(row.voice)} · ${labelFor(imageOptions,row.image_provider)}${row.uncertain?' · Chờ xác định':''}`));
+        append(open,node('strong','',`${String(index+1).padStart(2,'0')}  ${titleFor(row,index)}`),node('span','sc-muted',`${rowMetrics.words.toLocaleString('vi-VN')} từ · ≈ ${Number.isFinite(seconds)?durationText(seconds):'chưa có độ dài'} · ${labelFor(styles,row.style)}`),node('span','sc-row-chip',`${voiceName(row.voice)} · ${labelFor(imageOptions,row.image_provider)}${row.motion_mode==='h3'&&row.style!=='meme'?' · Chuyển động thật':''}${row.uncertain?' · Chờ xác định':''}`));
         const actions=node('div','sc-card-actions');
         const up=iconButton('up',`Đưa video ${index+1} lên`,()=>{moveRow(state.batchRows,index,index-1);refresh();});up.disabled=busy()||index===0;
         const down=iconButton('down',`Đưa video ${index+1} xuống`,()=>{moveRow(state.batchRows,index,index+1);refresh();});down.disabled=busy()||index===state.batchRows.length-1;

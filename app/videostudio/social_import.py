@@ -91,6 +91,18 @@ class SocialImports:
             raise KeyError('Không có lượt này')
         return self._public(row)
 
+    def delete(self, identifier):
+        """The owner removes a post from the box by hand (owner, 2026-11-30). A post being read or analysed right now
+        stays until that step ends; its pictures on disk are kept, a video already in the queue may use them."""
+        with self.store.db() as db:
+            row = db.execute('SELECT state FROM social_imports WHERE id=?', (identifier,)).fetchone()
+            if not row:
+                raise KeyError('Không có lượt này')
+            if row['state'] in ('reading', 'analysing'):
+                raise ValueError('Bài đang được đọc; chờ bước này xong rồi xoá.')
+            db.execute('DELETE FROM social_imports WHERE id=?', (identifier,))
+        return {'deleted': identifier}
+
     def items(self, limit=20):
         with self.store.db() as db:
             rows = db.execute('SELECT * FROM social_imports ORDER BY created DESC LIMIT ?', (limit,)).fetchall()
@@ -322,5 +334,15 @@ def register_social_routes(app, store, factory, same_origin):
     @app.get('/api/social/imports')
     def listing():
         return imports.items()
+
+    @app.delete('/api/social/imports/{identifier}')
+    def remove(identifier: str, request: Request):
+        same_origin(request)
+        try:
+            return imports.delete(identifier)
+        except KeyError as error:
+            raise HTTPException(404, str(error))
+        except ValueError as error:
+            raise HTTPException(409, str(error))
 
     return imports

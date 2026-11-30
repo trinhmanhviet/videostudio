@@ -65,6 +65,8 @@ def active_jobs():
         count = connection.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('running','retrying')").fetchone()[0]
         if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_image_tasks'").fetchone():
             count += connection.execute("SELECT COUNT(*) FROM scene_image_tasks WHERE state IN ('queued','running')").fetchone()[0]
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_motion_tasks'").fetchone():
+            count += connection.execute("SELECT COUNT(*) FROM scene_motion_tasks WHERE state IN ('queued','running')").fetchone()[0]
     return count
 
 

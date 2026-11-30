@@ -207,9 +207,11 @@ class SceneEditor:
                 if parent['state']=='completed' and parent['checkpoints'].get('verify',{}).get('verified') is True:
                     video=Path(parent['checkpoints']['render']['video'])
                     video_asset=next((a for a in parent['checkpoints']['render'].get('assets',[]) if Path(a['path']).resolve()==video.resolve()),None)
-                    if not video_asset or digest(video)!=video_asset['sha256']:raise ValueError('Original verified video changed')
-                    cps['images']['reuse_audio']=dict(video_asset)
-                    cps['images']['assets'].append(dict(video_asset))
+                    # The finished video may have left this computer (moved to Drive, deleted): the new video then mixes
+                    # its sound again from the parent's narration and music, which the checks above found intact.
+                    if video_asset and video.is_file() and digest(video)==video_asset['sha256']:
+                        cps['images']['reuse_audio']=dict(video_asset)
+                        cps['images']['assets'].append(dict(video_asset))
                 # Only copy valid, unchanged visual clip caches. No TTS/LLM or GPU generation.
                 for i,r in enumerate(v['scenes']):
                     clip=Path(parent['output'])/f'visual-{i:04}.mp4';receipt=clip.with_suffix('.json')
@@ -220,6 +222,15 @@ class SceneEditor:
                         except (OSError,ValueError):cache={}
                         if cache.get('identity')==expected and cache.get('sha256')==digest(clip):
                             shutil.copy2(clip,output/clip.name);shutil.copy2(receipt,output/receipt.name)
+                # Chuyển động thật: the new video keeps the parent's H3 clips, prompts and seeds, so H3 redoes only the
+                # scenes whose picture changed or whose clip the owner asked to make again (motion_clips.request_retake).
+                if parent['request'].get('motion_mode')=='h3':
+                    cps['images']['motion_seed_job']=parent['checkpoints']['images'].get('motion_seed_job') or jid
+                    source=Path(parent['output'])/'motion'
+                    if source.is_dir():
+                        target=output/'motion';target.mkdir(exist_ok=True)
+                        for item in source.iterdir():
+                            if item.is_file() and item.suffix.lower() in ('.mp4','.json','.png') and '.part' not in item.name:shutil.copy2(item,target/item.name)
                 # Renderer resolves subtitle filter filenames against the new output cwd.
                 # Copy bytes only; keep source checkpoint/audio/timing unchanged.
                 for a in parent['checkpoints']['subtitles'].get('assets',[]):

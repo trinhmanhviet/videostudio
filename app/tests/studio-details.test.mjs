@@ -33,8 +33,12 @@ test('scene search filters all scenes before clamping pagination',()=>{
   assert.equal(view.items.length,1);assert.equal(view.items[0].index,20);assert.equal(view.page,0);
   view=api.scenePage(scenes,{filter:'ready',page:1});
   assert.equal(view.total,7);assert.equal(view.page,0);
-  view=api.scenePage(scenes,{filter:'missing',page:1});
+  view=api.scenePage(scenes,{filter:'missing',page:1,size:8});
   assert.equal(view.total,17);assert.equal(view.items.length,8);assert.equal(view.pages,3);
+  view=api.scenePage(scenes,{});                                  // 16 scenes per page by default
+  assert.equal(view.items.length,16);assert.equal(view.pages,2);
+  view=api.scenePage(scenes,{page:1,size:1000});                 // "Tất cả"
+  assert.equal(view.items.length,24);assert.equal(view.pages,1);assert.equal(view.page,0);
 });
 
 test('uncertain generation/export retries keep keys until payload identity changes',()=>{

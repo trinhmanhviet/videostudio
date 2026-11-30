@@ -76,6 +76,46 @@ def audio_report(path,check,ffmpeg='ffmpeg',peak_limit=1.05,clipped_fraction_lim
 # Keep the old crop aspect ratios and zoom curve; only spatial precision changes.
 WIDE_MOTION="scale=7680:4320:force_original_aspect_ratio=increase:flags=lanczos,crop=7680:4320,format=yuv444p,zoompan=z='1.02+0.015*sin(on/90)':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=1920x1080:fps=30,setsar=1"
 PORTRAIT_MOTION="scale=4480:7968:force_original_aspect_ratio=increase:flags=lanczos,crop=4480:7968,format=yuv444p,zoompan=z='1.02+0.015*sin(on/90)':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=1080x1920:fps=30,setsar=1"
+# A real motion clip (motion_clips.py) longer scene: after the clip, its last frame keeps moving with a slow zoom that
+# starts at the clip's own framing (zoom 1), so the cut from moving footage to the held frame does not jump.
+WIDE_TAIL="scale=7680:4320:force_original_aspect_ratio=increase:flags=lanczos,crop=7680:4320,format=yuv444p,zoompan=z='min(1+0.0004*on,1.08)':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=1920x1080:fps=30,setsar=1"
+PORTRAIT_TAIL="scale=4480:7968:force_original_aspect_ratio=increase:flags=lanczos,crop=4480:7968,format=yuv444p,zoompan=z='min(1+0.0004*on,1.08)':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=1080x1920:fps=30,setsar=1"
+MOTION_POLICY='motion-clip-v1'
+
+
+def motion_clip_args(scene,duration,part,ffmpeg,wide):
+    """FFmpeg arguments for one scene made from its H3 clip: 24 fps clip to 30 fps, filled to the delivery size, cut to
+    the scene; when the scene outlasts the clip, its last frame (saved beside the clip) continues with WIDE_TAIL."""
+    width,height=(1920,1080) if wide else (1080,1920)
+    clip=Path(scene['motion_clip']).resolve()
+    shown=min(duration,float(scene['motion_seconds']))
+    fill=f'fps=30,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1,format=yuv420p'
+    encode=['-an','-c:v','libx264','-preset','veryfast',*(['-crf','14'] if wide else []),'-pix_fmt','yuv420p',part]
+    tail=duration-shown
+    if tail<1/30:
+        return [ffmpeg,'-v','error','-y','-i',clip,'-vf',f'{fill},trim=duration={duration:.3f},setpts=PTS-STARTPTS','-t',duration,*encode]
+    last=held_frame_path(clip,shown)
+    graph=(f'[0:v]{fill},trim=duration={shown:.3f},setpts=PTS-STARTPTS[a];'
+           f'[1:v]{WIDE_TAIL if wide else PORTRAIT_TAIL},format=yuv420p,trim=duration={tail:.3f},setpts=PTS-STARTPTS[b];'
+           '[a][b]concat=n=2:v=1:a=0[v]')
+    return [ffmpeg,'-v','error','-y','-i',clip,'-loop','1','-i',last,'-filter_complex',graph,'-map','[v]','-t',duration,*encode]
+
+
+def held_frame_path(clip,seconds):
+    clip=Path(clip).resolve()
+    return clip.with_name(f'{clip.stem}-held-{int(round(float(seconds)*1000))}.png')
+
+
+def held_frame(clip,seconds,check,ffmpeg='ffmpeg'):
+    """The last good frame of the clip (the one just before `seconds`, where the scene leaves the clip) as a PNG
+    beside it, made once. Not the file's final frame: H3 may have ended the clip in noise (motion_clips.usable_seconds)."""
+    target=held_frame_path(clip,seconds)
+    if not target.is_file():
+        part=target.with_name(target.stem+'.part.png')
+        run([ffmpeg,'-v','error','-y','-i',Path(clip).resolve(),'-vf',f'trim=end={float(seconds):.3f}','-update','1',part],check)
+        part.replace(target)
+    return target
+
 
 def visual_track(scenes,output,check,ffmpeg='ffmpeg',wide=False):
     import hashlib
@@ -85,15 +125,21 @@ def visual_track(scenes,output,check,ffmpeg='ffmpeg',wide=False):
         check();source=Path(scene['path']).resolve();duration=float(scene['duration'])
         if not math.isfinite(duration) or duration<=0:raise PermanentError('Invalid scene duration')
         identity=visual_clip_identity(digest(source),duration,scene.get('image_provider'),wide)
+        if scene.get('motion_clip'):
+            identity=hashlib.sha256((identity+digest(scene['motion_clip'])+f"{float(scene['motion_seconds']):.3f}"+MOTION_POLICY).encode()).hexdigest()
         clip=target.parent/f"{'visual-wide' if wide else 'visual'}-{index:04}.mp4";receipt=clip.with_suffix('.json')
         reusable=clip.is_file() and receipt.is_file()
         if reusable:
             saved=json.loads(receipt.read_text());reusable=saved.get('identity')==identity and saved.get('sha256')==digest(clip)
         if not reusable:
             part=clip.with_suffix('.part.mp4')
-            framing='crop=iw:trunc(ih*0.94/2)*2:0:0,' if scene.get('image_provider')=='flow' else ''
-            motion=WIDE_MOTION if wide else framing+PORTRAIT_MOTION
-            run([ffmpeg,'-v','error','-y','-loop','1','-i',source,'-vf',motion,'-t',duration,'-an','-c:v','libx264','-preset','veryfast',*(['-crf','14'] if wide else []),'-pix_fmt','yuv420p',part],check)
+            if scene.get('motion_clip'):
+                if duration>float(scene['motion_seconds']):held_frame(scene['motion_clip'],min(duration,float(scene['motion_seconds'])),check,ffmpeg)
+                run(motion_clip_args(scene,duration,part,ffmpeg,wide),check)
+            else:
+                framing='crop=iw:trunc(ih*0.94/2)*2:0:0,' if scene.get('image_provider')=='flow' else ''
+                motion=WIDE_MOTION if wide else framing+PORTRAIT_MOTION
+                run([ffmpeg,'-v','error','-y','-loop','1','-i',source,'-vf',motion,'-t',duration,'-an','-c:v','libx264','-preset','veryfast',*(['-crf','14'] if wide else []),'-pix_fmt','yuv420p',part],check)
             part.replace(clip);receipt.write_text(json.dumps({'identity':identity,'sha256':digest(clip)}))
         clips.append(clip)
     # Paths are generated locally and cannot include user-provided filter text.

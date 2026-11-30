@@ -321,6 +321,32 @@ def narration_lines(text):
     return result
 
 
+_SENTENCE_END=re.compile(r'[.!?…]["”’»)\]]*$')
+
+
+def speech_units(scenes):
+    """What the voice reads in one go: whole sentences, built from a scene's narration_lines.
+
+    narration_lines are caption-sized pieces (split_caption_lines cuts a long sentence into ~60-character parts so a
+    subtitle fits the screen). Reading each piece separately broke long sentences mid-phrase with a pause and a fresh
+    intonation (owner, 2026-11-30: "đừng ngắt kiểu đấy, hãy nói một câu hoàn chỉnh"). So consecutive pieces of a scene
+    are joined until one ends a sentence; a scene's last piece always closes its unit, because each scene needs its own
+    timing. VieNeu takes up to 256 characters at once and splits longer text at punctuation by itself."""
+    units=[]
+    for scene_index,scene in enumerate(scenes):
+        lines=[(index,str(text).strip()) for index,text in enumerate(scene.get('narration_lines') or [scene.get('narration','')]) if str(text).strip()]
+        pending=[]
+        for position,item in enumerate(lines):
+            pending.append(item)
+            following=lines[position+1][1] if position+1<len(lines) else ''
+            # A short line with no punctuation at all before a capitalised one is a heading ("Trương Phi của Na Uy").
+            heading=len(item[1])<=40 and item[1][-1:].isalnum() and following[:1].isupper()
+            if _SENTENCE_END.search(item[1]) or heading or not following:
+                units.append({'scene_index':scene_index,'lines':pending,'text':' '.join(text for _,text in pending)})
+                pending=[]
+    return units
+
+
 def split_caption_lines(text):
     """Split narration text into individual sentence clauses safe for wrap_caption without duplicating scenes."""
     import unicodedata
@@ -572,8 +598,9 @@ class Pipeline:
         d=json.loads(choice['message']['content'])
         if not isinstance(d,dict):raise ValueError('LLM JSON object required')
         return d
-    def comfy_asset(self,j,kind,graph,path,check,strict_resume=False,*,skip_vram_check=False):
+    def comfy_asset(self,j,kind,graph,path,check,strict_resume=False,*,skip_vram_check=False,timeout=900):
         """Persist prompt ID before polling; restart reattaches, never blindly resubmits.
+        timeout: seconds to wait for the result (long H3 motion clips need more than the default).
         An indeterminate POST is failed closed and requires a new job, because Comfy
         does not provide a server-side idempotency key. No global /interrupt calls.
         """
@@ -670,7 +697,7 @@ class Pipeline:
                 receipt.write_text(json.dumps({'prompt_id':pid}))
                 from .gpu import record_owned
                 record_owned(self.gpu_ownership,pid)
-            deadline=time.monotonic()+900
+            deadline=time.monotonic()+timeout
             while time.monotonic()<deadline:
                 check()
                 try:r=c.get('history/'+pid)
@@ -1259,8 +1286,9 @@ class Pipeline:
         utterances=[];assets=[];cursor=0
         scenes_input=j['checkpoints']['script']['scenes']
         total_scenes=len(scenes_input)
-        total_lines=sum(len(s.get('narration_lines') or [s.get('narration','')]) for s in scenes_input)
-        line_plan=[line.strip() for scene in scenes_input for line in (scene.get('narration_lines') or [scene.get('narration','')]) if line.strip()]
+        units=speech_units(scenes_input)
+        total_lines=len(units)
+        line_plan=[unit['text'] for unit in units]
         prepared={}
         def validate_audio(part):
             data=probe(part,self.ffprobe);duration=float(data['format']['duration'])
@@ -1281,12 +1309,10 @@ class Pipeline:
         u_idx=0
         with ExitStack() as resources:
             worker = None
-            for scene_idx,scene in enumerate(scenes_input):
-                lines=scene.get('narration_lines') or [scene.get('narration','')]
-                for line_idx,line in enumerate(lines):
+            for unit in units:
+                    scene_idx=unit['scene_index'];scene=scenes_input[scene_idx]
                     check()
-                    line_text=line.strip()
-                    if not line_text:continue
+                    line_text=unit['text']
                     if getattr(self,'store',None):self.store.log(j['id'],'speech',f'Đang tổng hợp giọng nói: câu {u_idx+1}/{total_lines} (cảnh {scene_idx+1}/{total_scenes})...')
                     part=out.with_name(f'speech-{u_idx:04}.wav');receipt=part.with_suffix('.json')
                     identity=speech_identity(line_text,v,j['request'],self)
@@ -1312,11 +1338,16 @@ class Pipeline:
                         else:worker.write_line(line_text, part)
                     duration,quality,normalized=prepared.pop(u_idx) if u_idx in prepared else validate_audio(part)
                     if changed or normalized:save_receipt(receipt,identity,part)
-                    utterances.append({**scene,'scene_index':scene_idx,'scene_id':scene.get('scene_id',f'scene-{scene_idx:04}'),'line_index':line_idx,'narration':line_text,'path':str(part),'start':cursor,'end':cursor+duration,'duration':duration,'audio_quality':quality})
+                    # Captions keep their short pieces: each gets the sentence's time in proportion to its words.
+                    words=[max(1,len(text.split())) for _,text in unit['lines']];at=cursor
+                    for (line_idx,text),count in zip(unit['lines'],words):
+                        share=duration*count/sum(words)
+                        utterances.append({**scene,'scene_index':scene_idx,'scene_id':scene.get('scene_id',f'scene-{scene_idx:04}'),'line_index':line_idx,'narration':text,'path':str(part),'start':at,'end':at+share,'duration':share,'audio_quality':quality,'speech_unit':u_idx})
+                        at+=share
                     cursor+=duration;assets.append(asset(part))
                     u_idx+=1
         listing=out.with_name('speech-concat.txt')
-        listing.write_text('\n'.join("file '"+Path(u['path']).resolve().as_posix()+"'" for u in utterances))
+        listing.write_text('\n'.join("file '"+Path(a['path']).resolve().as_posix()+"'" for a in assets))
         pitch=float(j['request'].get('pitch',0))
         filter_args=[]
         if pitch!=0:
@@ -1791,7 +1822,7 @@ class Pipeline:
         except (httpx.HTTPError,OSError,ValueError) as error:
             outcome={'error':str(error)}
         if getattr(self,'store',None):
-            done='Đã giải phóng VRAM Comfy sau '+('đoạn nhạc cuối.' if stage=='music' else 'ảnh cuối.')
+            done='Đã giải phóng VRAM Comfy sau '+{'music':'đoạn nhạc cuối.','render':'clip chuyển động cuối.'}.get(stage,'ảnh cuối.')
             try:self.store.log(j['id'],stage,done if outcome.get('freed') else f'Chưa giải phóng VRAM Comfy sau bước {stage}: {outcome}')
             except Exception:pass
         return outcome
@@ -2398,6 +2429,8 @@ class Pipeline:
         from .media import scenes_are_wide
         wide=scenes_are_wide(j['checkpoints']['images']['scenes'])
         if editing_opted_in(j) and not wide:  # the optional editor has a fixed 9:16 canvas
+            if j['request'].get('motion_mode')=='h3' and getattr(self,'store',None):
+                self.store.log(j['id'],'render','Bộ dựng khung dọc tùy chọn chưa hỗ trợ chuyển động thật: video dựng bằng bộ này dùng ảnh như thường.')
             if getattr(self,'scene_editor',None):self.scene_editor.require_user_review(j)
             from .visual_quality import require_release
             require_release(j,lambda compiled,i:self._visual_workflow(j,compiled,i))
@@ -2423,6 +2456,10 @@ class Pipeline:
         from .media import render_scenes
         from .output_layout import publish_video
         framed_scenes=render_scenes(j)
+        if j['request'].get('motion_mode')=='h3':
+            # Chuyển động thật: an H3 clip per scene (motion_clips.py); H3 stays loaded between scenes, freed once after.
+            from .motion_clips import attach
+            framed_scenes=self._with_comfy_hold(j,'render',lambda job,chk:attach(self,job,framed_scenes,wide,chk),check)
         reused=cp['images'].get('reuse_audio')
         if wide:
             from .core import digest

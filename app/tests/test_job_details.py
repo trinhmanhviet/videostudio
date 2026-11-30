@@ -128,4 +128,47 @@ class JobDetailsTests(unittest.TestCase):
         self.assertEqual(service.image_bytes(self.job['id'],0),image.read_bytes())
 
 
+    def test_h3_video_shows_each_scene_clip_its_prompt_and_takes_a_retake(self):
+        from videostudio.job_details import register_job_details_routes
+        with self.store.db() as c:
+            request = dict(json.loads(c.execute('SELECT request FROM jobs WHERE id=?', (self.job['id'],)).fetchone()[0]), motion_mode='h3')
+            c.execute('UPDATE jobs SET request=? WHERE id=?', (json.dumps(request), self.job['id']))
+        motion = self.root / 'motion'
+        motion.mkdir()
+        clip = motion / 'scene-0000-abc.mp4'
+        clip.write_bytes(b'mp4 bytes')
+        clip.with_suffix('.json').write_text(json.dumps({'sha256': digest(clip), 'prompt': 'The red room door swings open.'}))
+        (motion / 'action-prompts.json').write_text(json.dumps({'prompts': ['ChatGPT one', 'ChatGPT two']}))
+        app = FastAPI()
+        register_job_details_routes(app, self.store, None, lambda request: None)
+        client = TestClient(app)
+        prefix = '/api/jobs/' + self.job['id'] + '/details'
+        view = client.get(prefix).json()
+        self.assertTrue(view['motion'])
+        first, second = view['scenes']
+        self.assertTrue(first['motion_url'].endswith('/details/motion/0?v=' + digest(clip)[:12]))   # a new clip is a new address
+        self.assertEqual(first['motion_prompt'], 'The red room door swings open.')      # the prompt the clip was made from
+        self.assertIsNone(second['motion_url'])
+        self.assertEqual(second['motion_prompt'], 'ChatGPT two')
+        self.assertEqual(client.get(prefix + '/motion/0').content, b'mp4 bytes')
+        self.assertEqual(client.get(prefix + '/motion/1').status_code, 404)
+        answer = client.post(prefix + '/motion/1/retake', json={'prompt': 'The blue room lamp flickers.'})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        self.assertEqual(answer.json(), {'prompt': 'The blue room lamp flickers.', 'attempt': 1})
+        self.assertEqual(client.post(prefix + '/motion/1/retake', json={'prompt': None}).json()['attempt'], 2)   # keeps the prompt
+        second = client.get(prefix).json()['scenes'][1]
+        self.assertEqual((second['motion_retake'], second['motion_retake_prompt']), (2, 'The blue room lamp flickers.'))
+        self.assertEqual(client.post(prefix + '/motion/9/retake', json={}).status_code, 409)
+        self.assertNotIn(str(self.root), client.get(prefix).text)
+
+    def test_a_still_video_has_no_motion_routes(self):
+        from videostudio.job_details import register_job_details_routes
+        app = FastAPI()
+        register_job_details_routes(app, self.store, None, lambda request: None)
+        client = TestClient(app)
+        prefix = '/api/jobs/' + self.job['id'] + '/details'
+        self.assertFalse(client.get(prefix).json()['motion'])
+        self.assertEqual(client.get(prefix + '/motion/0').status_code, 404)
+        self.assertEqual(client.post(prefix + '/motion/0/retake', json={}).status_code, 409)
+
 if __name__ == '__main__': unittest.main()

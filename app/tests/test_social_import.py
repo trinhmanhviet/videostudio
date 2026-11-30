@@ -227,3 +227,19 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(started.json()['state'], 'queued')
         self.assertEqual(client.post('/api/social/imports', json={'url': 'https://evil.com/x', 'batch': {'defaults': {}}}).status_code, 422)
         self.assertEqual([i['id'] for i in client.get('/api/social/imports').json()['items']], [started.json()['id']])
+        self.assertEqual(client.delete('/api/social/imports/' + started.json()['id']).status_code, 200)
+        self.assertEqual(client.get('/api/social/imports').json()['items'], [])
+        self.assertEqual(client.delete('/api/social/imports/' + started.json()['id']).status_code, 404)
+
+    def test_the_owner_deletes_a_post_by_hand_but_not_while_it_is_being_read(self):
+        tmp = tempfile.mkdtemp()
+        self.imports = SocialImports(Store(Path(tmp, 'jobs.db'), Path(tmp, 'out')), FakeFactory(), root=Path(tmp, 'posts'), http=FakeHttp(tmp))
+        self.imports.kick = lambda: None
+        failed = self.imports.start(POST, {'defaults': {}})
+        self.imports._set(failed['id'], state='failed', error='ChatGPT không trả lời')
+        reading = self.imports.start(POST, {'defaults': {}})
+        self.imports._set(reading['id'], state='reading')
+        self.imports.delete(failed['id'])
+        with self.assertRaises(ValueError):
+            self.imports.delete(reading['id'])
+        self.assertEqual([i['id'] for i in self.imports.items()['items']], [reading['id']])
