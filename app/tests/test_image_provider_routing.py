@@ -129,6 +129,9 @@ class InitialImageProviderRoutingTests(unittest.TestCase):
             self.pipeline.images(self.job,lambda:None)
         self.assertEqual(len(calls),3)
         self.assertEqual(calls[0][1]['4']['inputs']['prompt'],single_frame_prompt('prompt zero',wide=True))
+        saved=json.loads((self.output/'images-0000.checkpoint.json').read_text(encoding='utf8'))
+        self.assertEqual(saved['prompt'],'prompt zero')
+        self.assertEqual(saved['submitted_prompt'],calls[0][1]['4']['inputs']['prompt'])  # what Comfy received, not the script text
         legacy_output=self.root/'legacy';legacy_output.mkdir()
         legacy={**self.job,'output':str(legacy_output),'request':{'duration_seconds':8}}
         self.pipeline.comfy_asset.reset_mock();self.pipeline.images(legacy,lambda:None)

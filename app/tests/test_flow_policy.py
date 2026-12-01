@@ -114,6 +114,15 @@ class FlowPolicyTests(unittest.TestCase):
         self.run_job(second)
         self.assertEqual(self.providers(second), ['flow'] * 4)
 
+    def test_checkpoint_records_the_prompt_each_provider_received(self):
+        self.plan = {1: 'blocked'}
+        j = self.job(2)
+        self.run_job(j)
+        flow, comfy = (json.loads((Path(j['output']) / f'images-{i:04}.checkpoint.json').read_text(encoding='utf8')) for i in (0, 1))
+        self.assertEqual((flow['provider'], comfy['provider']), ('flow', 'comfy'))
+        self.assertEqual(comfy['submitted_prompt'], 'p')  # the text inside the Comfy graph
+        self.assertNotEqual(flow['submitted_prompt'], 'p')
+
     def test_flow_needing_sign_in_sends_the_rest_to_comfy_at_once(self):
         self.plan = {1: 'signed_out'}
         j = self.job(6)

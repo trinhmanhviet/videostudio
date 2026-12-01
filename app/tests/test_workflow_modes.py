@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from videostudio.core import PermanentError, Store, validate_request
-from videostudio.providers import Pipeline, NarrationDurationError, timeline_duration
+from videostudio.providers import Pipeline, NarrationDurationError, WRITER_LANDSCAPE, timeline_duration
 
 
 class WorkflowModeRequestTests(unittest.TestCase):
@@ -94,6 +94,21 @@ class ProvidedNarrationTests(unittest.TestCase):
         self.assertEqual([scene['narration'] for scene in result['scenes']], lines.splitlines())
         self.assertEqual([scene['scene_id'] for scene in result['scenes']], ['line-0001', 'line-0002'])
         self.assertIn('visual metadata only', calls[0].lower())
+        self.assertIn(WRITER_LANDSCAPE, calls[0])
+
+    def test_visual_plan_tells_the_writer_pictures_are_landscape(self):
+        from types import SimpleNamespace
+        pipeline = Pipeline.__new__(Pipeline)
+        pipeline.preflight = lambda scope=None: {'ready': True, 'checks': []}
+        pipeline.voices = SimpleNamespace(selected=lambda voice: None)
+        prompts = []
+        pipeline.llm_json = lambda prompt, check: (prompts.append(prompt) or {'title': 'T', 'visual_style': 'documentary', 'music_prompt': 'piano', 'characters': []})
+        job = {'id': 'job', 'request': {'workflow_mode': 'provided_narration', 'idea': 'Một dòng.', 'voice_id': 'preset:test', 'image_provider': 'comfy'}}
+        with patch.dict('os.environ', {'VS_LLM_TRANSPORT': 'cdp'}):
+            pipeline.plan(job, lambda: None)
+        self.assertIn(WRITER_LANDSCAPE, prompts[0])
+        self.assertIn('16:9', WRITER_LANDSCAPE)
+        self.assertIn('never write an aspect ratio', WRITER_LANDSCAPE)
 
     def test_one_long_paragraph_is_split_into_sentence_scenes(self):
         from videostudio.providers import narration_lines
