@@ -304,6 +304,12 @@ def action_prompts(pipeline, job, scenes, folder, check, log):
     texts = _scene_texts(job, len(scenes))
     if not any(narration for narration, _ in texts):
         return None
+    # Where ChatGPT has looked at the picture (scene_review.py), describe what was really drawn, not the text it
+    # was drawn from: the clip has to start from the picture. Without a review the request stays byte-identical,
+    # so prompts (and clips) of videos made before keep their cache.
+    from .scene_review import shows
+    texts = [(narration, ('As drawn: ' + seen) if (seen := shows(job['output'], index, scene['path'])) else picture)
+             for index, (scene, (narration, picture)) in enumerate(zip(scenes, texts))]
     request = job.get('request') or {}
     items = [{'index': index, 'seconds': round(frames_for(scene['duration']) / FPS, 1), 'narration': narration[:1200],
               'previous_narration': texts[index - 1][0][:400] if index else '',

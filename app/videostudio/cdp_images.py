@@ -21,7 +21,9 @@ def image_prompt(prompt,identifier,layout='portrait'):
 # Facebook posts read for a video (cdp_social) keep their pictures and video frames under DATA_ROOT/social-posts.
 from .paths import DATA_ROOT
 SOCIAL_ROOT=DATA_ROOT/'social-posts'
-ATTACHMENT_ROOTS=(Path(__file__).resolve().parents[1]/'memestudio'/'assets',SOCIAL_ROOT)
+# Small copies of drawn scene pictures that ChatGPT checks before a video uses them (scene_review.py).
+SCENE_REVIEW_ROOT=DATA_ROOT/'scene-review'
+ATTACHMENT_ROOTS=(Path(__file__).resolve().parents[1]/'memestudio'/'assets',SOCIAL_ROOT,SCENE_REVIEW_ROOT)
 ATTACHMENT_TYPES=('.png','.jpg','.jpeg','.webp')
 
 

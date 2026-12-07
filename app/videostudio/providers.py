@@ -103,6 +103,7 @@ def scene_image_prompt(prompt,wide=True):
     base,extra=parts[:cut],parts[cut:]
     style,middle,scene=(base[0],base[1:-1],base[-1]) if len(base)>=2 else ('',[],base[0] if base else '')
     scene=_without_repeated_descriptions(scene,_character_descriptions(middle))
+    middle=[_POSE_IN_LOOKS.sub('',m) for m in middle]
     out=[scene]
     if middle:out.append(NATURAL_ACTING)
     out+=[('Appearance: ' if k==0 else '')+m for k,m in enumerate(middle)]
@@ -282,10 +283,19 @@ SHOT_VARIETY = ('SHOT VARIETY: write each visual_prompt as one dramatic film sti
                 '(a sack, a stick, a phone, a document), over-the-shoulder and two-shots during conversations, wide shots only to establish a place, '
                 'and object-only or silhouette images that build suspense. Never two similar shots in a row. People are always doing something '
                 'that fits the narration and show it in posture and expression; nobody stands still facing the camera. '
-                'Use motivated, contrasting light (a single window, a bare bulb, dusk, torchlight) instead of flat even lighting. ')
+                'Use motivated, contrasting light (a single window, a bare bulb, dusk, torchlight) instead of flat even lighting. '
+                + 'PHYSICAL LOGIC: picture the moment as it would really happen and write it so a stranger could draw it. Name each visible '
+                'person\'s body position (seated astride a scooter, sitting at a desk, crouching, walking toward the door) and what their hands '
+                'do; a person who is riding, driving or using something is on it or holding it, never standing beside it. Every vehicle, tool or '
+                'object in the frame is tied to someone (who rides, holds or uses it) or plainly parked or lying there for a reason; never '
+                'list props or vehicles on their own. Show only what is visible at this one moment, not what happens before or after. ')
+# Words like "standing" in a look description get drawn as a pose; looks never fix a pose.
+_POSE_IN_LOOKS=re.compile(r'\b(?:standing|sitting|seated)\s+(?=(?:about\s+|around\s+|roughly\s+)?\d)',re.I)
 DISTINCT_CHARACTERS = ('Every person must look clearly different from every other person. Give each one a concrete appearance: '
                        'age, gender, ethnicity, face shape and distinctive facial features, hairstyle with length and color, '
                        'height and body build, and a signature outfit with its own distinct colors (plus an accessory when useful). '
+                       'Write height as a plain fact ("162 cm tall"), never with posture words such as standing or sitting: '
+                       'a description fixes the look, never a pose. '
                        'When the narration does not specify these details, invent plausible ones that fit the time, place and role; '
                        'never write that they are unspecified or unknown. Never give two people the same hairstyle, build or outfit colors '
                        'unless the narration says they look alike (for example twins or a shared uniform). ')
@@ -543,13 +553,15 @@ class Pipeline:
         else:
             add('production_acceptance',engineering,'Supervised engineering acceptance scope ONLY, not production release. Tab-close unattended, full quality and multi-duration acceptance remain incomplete.' if engineering else 'Production release locked pending full acceptance. No fake completion.')
         return {'ready':all(x['ok'] for x in checks),'engineering_only':engineering,'text_transport':transport,'checks':checks,'voice_warnings':catalog['warnings']}
-    def llm_json(self,prompt,check):
+    def llm_json(self,prompt,check,attachments=None):
+        """attachments: 1-4 pictures ChatGPT should look at (only the dedicated ChatGPT browser can take them)."""
         check()
         transport=os.getenv('VS_LLM_TRANSPORT','cdp')
         requested=getattr(getattr(self,'context',None),'text_provider',None)
         if transport in ('extension','chrome','webauth'):
             if requested=='gemini':raise PermanentError('This text transport supports ChatGPT only; select ChatGPT or change the server transport explicitly')
         elif requested in ('chatgpt','gemini'):transport='gemini' if requested=='gemini' else 'cdp'
+        if attachments and transport!='cdp':raise PermanentError('Pictures can only be sent through the dedicated ChatGPT browser')
         if transport in ('cdp','gemini'):
             cdp_url=os.getenv('VS_CDP_DAEMON_URL','http://127.0.0.1:8879').rstrip('/')
             u=urlparse(cdp_url)
@@ -558,7 +570,8 @@ class Pipeline:
             job=getattr(getattr(self,'context',None),'job',None)
             if not job:raise PermanentError('Scoped CDP job context required')
             route='/api/gemini' if transport=='gemini' else '/api/chat'
-            r=wait_cancellable(lambda:httpx.post(f"{cdp_url}{route}",json={'prompt':prompt,'job_id':job},headers={'X-VS-Client':'videostudio'},timeout=720,trust_env=False),check)
+            body={'prompt':prompt,'job_id':job,**({'attachments':[str(a) for a in attachments]} if attachments else {})}
+            r=wait_cancellable(lambda:httpx.post(f"{cdp_url}{route}",json=body,headers={'X-VS-Client':'videostudio'},timeout=720,trust_env=False),check)
             try:
                 data=r.json()
             except Exception:
@@ -1862,10 +1875,11 @@ class Pipeline:
                 part=receipt.with_suffix('.part.json');part.write_text(json.dumps({'prompt':prompt,'sha256':digest(path),'character_id':c['character_id']},ensure_ascii=False),encoding='utf8');part.replace(receipt)
             refs[c['character_id']]={'character_id':c['character_id'],'name':c.get('name') or c['character_id'],'portrait_path':str(path),'portrait_sha256':digest(path)}
         return refs
-    def _comfy_scene_graph(self,j,u,index,prefix,refs,check):
+    def _comfy_scene_graph(self,j,u,index,prefix,refs,check,seed=None):
         """Scene graph with up to COMFY_REFERENCES_PER_SCENE identity references; plain text graph otherwise."""
+        seed=image_seed(j,index) if seed is None else seed
         selected=[refs[cid] for cid in dict.fromkeys(u.get('character_ids') or []) if cid in refs][:COMFY_REFERENCES_PER_SCENE]
-        if not selected:return image_graph(u['visual_prompt'],image_seed(j,index),prefix),[]
+        if not selected:return image_graph(u['visual_prompt'],seed,prefix),[]
         from .comfy_references import upload_references,reference_graph
         names,_identities=upload_references(self.comfy,j['id'],selected,Path(j['output'])/'comfy-references',check,canvas=SCENE_SIZE)
         # Compile the scene first so the identity note stays at the front instead of being parsed as style.
@@ -1873,7 +1887,7 @@ class Pipeline:
                 'never copy their pose, expression, background or framing. '
                 +' '.join(f'Reference image {n+1}: {r["name"]}.' for n,r in enumerate(selected))
                 +' Render one full-frame scene, not a collage. '+scene_image_prompt(u['visual_prompt']))
-        return reference_graph(prompt,image_seed(j,index),prefix,names,size=SCENE_SIZE),[r['portrait_sha256'] for r in selected]
+        return reference_graph(prompt,seed,prefix,names,size=SCENE_SIZE),[r['portrait_sha256'] for r in selected]
     # ---- Flow, one scene at a time, with a way out when Flow blocks ----
     # Flow draws every scene. A scene Flow cannot finish after the tool's one retry goes to ComfyUI together with
     # the next four; then Flow is tried again. If it blocks again, ComfyUI draws the rest of this video. Characters
@@ -2313,9 +2327,40 @@ class Pipeline:
                 if provider=='comfy':saved_data['comfy_reference_portraits']=scene_refs
                 temporary=checkpoint.with_suffix('.part.json');temporary.write_text(json.dumps(saved_data,ensure_ascii=False),encoding='utf8');temporary.replace(checkpoint)
             scenes.append({'path':str(path),'duration':u['duration'],'character_mentions':scene_mentions});assets.append(asset(path))
+        review=None
+        if provider=='comfy' and j.get('request',{}).get('scene_review',True) is not False:
+            review=self._review_comfy_scenes(j,scenes_items,comfy_refs,check)
+            fresh={a['path']:a for a in (asset(s['path']) for s in scenes)}
+            assets=[fresh.get(a['path'],a) for a in assets]
         # A short natural tail hold belongs to the final scene, not stretched speech.
         scenes[-1]['duration']+=timeline_duration(j)-j['checkpoints']['speech']['duration_seconds']
-        return {'scenes':scenes,'assets':assets,'image_provider':provider,'character_references':list(references.values()),'reference_mode':reference_mode,'visual_qa_status':'not_checked','visual_qa_scope':'technical_only','visual_qa_required':False}
+        return {'scenes':scenes,'assets':assets,'image_provider':provider,'character_references':list(references.values()),'reference_mode':reference_mode,'visual_qa_status':'not_checked','visual_qa_scope':'technical_only','visual_qa_required':False,
+                **({'scene_review':review} if review else {})}
+    def _review_comfy_scenes(self,j,scenes_items,comfy_refs,check):
+        """ChatGPT looks at every Comfy picture; wrong ones are drawn again from its corrected scene text (scene_review.py)."""
+        from .core import digest
+        from .scene_review import review_and_fix,with_scene
+        out=Path(j['output'])
+        def log(text):
+            if getattr(self,'store',None):self.store.log(j['id'],'images',text)
+        def redraw(i,scene_text,attempt):
+            u=scenes_items[i];kind=f'images-{i:04}';path=out/(kind+'.png');checkpoint=path.with_suffix('.checkpoint.json')
+            fixed=dict(u,visual_prompt=with_scene(u['visual_prompt'],scene_text) if scene_text else u['visual_prompt'])
+            # Own Comfy receipt per attempt (never the first drawing's), own seed so even the same text gives a new picture.
+            graph,scene_refs=self._comfy_scene_graph(j,fixed,i,'videostudio/'+j['id']+f'-{kind}-redraw-{attempt}',comfy_refs,check,
+                                                     seed=image_seed(j,i)+attempt*7_919_993)
+            drawn=out/f'{kind}-redraw-{attempt}.png'  # own file: a resumed redraw never mistakes the old picture for its result
+            self.comfy_asset(j,f'{kind}-redraw-{attempt}',graph,drawn,check)
+            with Image.open(drawn) as picture:
+                picture.load();width,height=picture.size
+                if width<512 or height<512 or max(ImageStat.Stat(picture.convert('RGB')).stddev)<1:raise PermanentError('Invalid/near-uniform scene image')
+            part=path.with_suffix('.part.png');shutil.copyfile(drawn,part);part.replace(path)
+            saved=json.loads(checkpoint.read_text(encoding='utf8'))
+            saved.update(sha256=digest(path),submitted_prompt=graph['4']['inputs']['prompt'],width=width,height=height,
+                         comfy_reference_portraits=scene_refs,review_redraws=attempt,review_scene=scene_text)
+            part=checkpoint.with_suffix('.part.json');part.write_text(json.dumps(saved,ensure_ascii=False),encoding='utf8');part.replace(checkpoint)
+        from PIL import Image,ImageStat
+        return review_and_fix(self,j,scenes_items,redraw,check,log)
     def _pool_images(self,j,check):
         """Real pictures found for the video's source (image_pool.py). With fewer than MIN_POOL usable pictures the
         scenes are drawn by ComfyUI instead, so the video still gets every scene."""

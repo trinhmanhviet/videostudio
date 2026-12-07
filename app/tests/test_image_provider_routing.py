@@ -137,6 +137,41 @@ class InitialImageProviderRoutingTests(unittest.TestCase):
         self.pipeline.comfy_asset.reset_mock();self.pipeline.images(legacy,lambda:None)
         self.assertEqual(self.pipeline.comfy_asset.call_count,3)
 
+    def test_chatgpt_checks_comfy_pictures_and_a_wrong_one_is_drawn_again(self):
+        from videostudio import scene_review
+        kinds=[]
+        def comfy(job,kind,graph,path,check):
+            kinds.append((kind,graph['4']['inputs']['prompt']))
+            Image.effect_noise((1376,768),40+len(kinds)).convert('RGB').save(path,format='PNG')
+            return {'path':str(path),'prompt_id':'comfy-'+kind,'assets':[]}
+        looks={}
+        def llm_json(prompt,check,attachments=None):
+            items=json.loads(prompt.split('Pictures: ',1)[1]);rows=[]
+            for item in items:
+                looks[item['index']]=looks.get(item['index'],0)+1
+                bad=item['index']==1 and looks[1]==1
+                rows.append({'index':item['index'],'ok':not bad,'shows':'what is drawn','problems':['standing beside the scooter'] if bad else [],
+                             'fixed_prompt':'Medium shot, she sits astride her scooter at the red light.' if bad else ''})
+            return {'pictures':rows}
+        self.job['request']['image_provider']='comfy';self.pipeline.comfy_asset=Mock(side_effect=comfy);self.pipeline.llm_json=llm_json
+        with patch('videostudio.visual_quality.gate_mode',return_value='legacy'),patch.object(scene_review,'SCENE_REVIEW_ROOT',self.root/'review'):
+            result=self.pipeline.images(self.job,lambda:None)
+        self.assertEqual([k for k,_ in kinds],['images-0000','images-0001','images-0002','images-0001-redraw-1'])
+        self.assertIn('she sits astride her scooter',kinds[-1][1])
+        saved=json.loads((self.output/'images-0001.checkpoint.json').read_text(encoding='utf8'))
+        self.assertEqual((saved['prompt'],saved['review_redraws']),('prompt one',1))
+        self.assertEqual(saved['submitted_prompt'],kinds[-1][1])
+        self.assertEqual(saved['sha256'],digest(self.output/'images-0001.png'))
+        self.assertEqual(digest(self.output/'images-0001.png'),digest(self.output/'images-0001-redraw-1.png'))
+        self.assertEqual((result['scene_review']['ok'],result['scene_review']['redrawn_ok']),(2,1))
+        by_path={a['path']:a['sha256'] for a in result['assets']}
+        self.assertEqual(by_path[str((self.output/'images-0001.png').resolve())],digest(self.output/'images-0001.png'))
+        # A second run reuses every picture and every review.
+        kinds.clear();before=dict(looks)
+        with patch('videostudio.visual_quality.gate_mode',return_value='legacy'),patch.object(scene_review,'SCENE_REVIEW_ROOT',self.root/'review'):
+            self.pipeline.images(self.job,lambda:None)
+        self.assertEqual((kinds,looks),([],before))
+
     def test_required_visual_qa_rejects_noncomfy_provider_before_any_submission(self):
         self.job['request']['image_provider']='flow';self.pipeline.comfy_asset=Mock(side_effect=AssertionError('must not generate'))
         with patch('videostudio.visual_quality.gate_mode',return_value='required'),patch('videostudio.providers.httpx.post') as post:
