@@ -1,0 +1,9 @@
+{
+ "name": "image-director",
+ "version": "1.0.0",
+ "files": {
+  "SKILL.md": "1ee0da821bf8cf11969f744c43b2b721d31d1eaf82299c548372889431421d88",
+  "requests/picture-review.md": "41f16736f0d4c371b34c81edc3e43c8ae8b2255ade6c57cf406ef6ef8da91ff9"
+ },
+ "description": "Looks at each drawn scene picture, says what it really shows and writes a corrected scene text for a wrong one."
+}

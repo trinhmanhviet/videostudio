@@ -1,0 +1,9 @@
+{
+ "name": "motion-director",
+ "version": "1.0.0",
+ "files": {
+  "SKILL.md": "9eacb9918f5d4999bd59605c83fdf38e0e391a1eac7047207bc496ae574c4b71",
+  "requests/motion-prompts.md": "1925c32a1fa13f6305fab52fe2e2eb7149adb79b27043133d649af74220406d0"
+ },
+ "description": "Writes one MiniMax H3 motion prompt per scene from its picture and narration."
+}

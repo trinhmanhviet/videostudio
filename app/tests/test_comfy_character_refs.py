@@ -97,7 +97,7 @@ class ComfyCharacterReferenceTests(unittest.TestCase):
 
     def test_planning_rule_demands_distinct_concrete_looks(self):
         self.assertIn('clearly different', DISTINCT_CHARACTERS)
-        self.assertIn('never write that they are unspecified', DISTINCT_CHARACTERS)
+        self.assertIn('never write that their appearance is unspecified', DISTINCT_CHARACTERS)
 
 
 if __name__ == '__main__':

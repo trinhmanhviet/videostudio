@@ -413,6 +413,8 @@ class EditPlanService:
                     if not Path(row['path']).is_file() or digest(row['path']) != row['sha256']: raise ValueError('Selected asset changed')
                 from .output_layout import allocate_output
                 child = str(uuid.uuid4()); output = allocate_output(self.store, c, parent['request'], child)
+                from .skill_loader import inherit
+                inherit(parent['output'], output)  # the new video asks ChatGPT with the parent's skills
                 cache = self.store.path.parent / 'editor-visual-cache'; cache.mkdir(parents=True, exist_ok=True)
                 snapshot = {'schema_version': 1, 'parent_job': jid, 'plan': plan, 'resolved_assets': resolved, 'cache_directory': str(cache.resolve())}
                 path = output / 'edit-plan-snapshot.json'; atomic_json(path, snapshot)

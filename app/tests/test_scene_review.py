@@ -1,5 +1,6 @@
 """ChatGPT looks at each drawn scene picture; wrong ones are drawn again (scene_review.py)."""
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from videostudio import motion_clips, scene_review
+from videostudio import cdp_images, motion_clips, scene_review
 from videostudio.core import Cancelled, digest
 from videostudio.providers import Pipeline, scene_image_prompt
 
@@ -46,7 +47,7 @@ class Fixture(unittest.TestCase):
         for path in attachments:
             self.assertTrue(Path(path).is_file())
             self.assertTrue(Path(path).is_relative_to(self.review_root))
-        items = json.loads(prompt.split('Pictures: ', 1)[1])
+        items = json.loads(re.split(r'(?:Pictures|Picture-to-scene data): ', prompt, maxsplit=1)[1].split('\n', 1)[0])
         rows = []
         for item in items:
             queue = self.verdicts.get(item['index'], [])
@@ -77,7 +78,7 @@ class ReviewTests(Fixture):
         self.assertEqual([len(files) for _, files in self.asks], [4, 1])
         self.assertIn('Wide shot 0: Mai waits at a red light.', self.asks[0][0])
         self.assertNotIn(STYLE, self.asks[0][0])               # only the moment, not the whole style text
-        self.assertIn('a redraw will not fix it', ' '.join(self.asks[0][0].split()))   # garbled text is no reason to redraw
+        self.assertIn('Redrawing cannot reliably fix these', ' '.join(self.asks[0][0].split()))   # garbled text is no reason to redraw
         self.assertFalse(any(self.review_root.rglob('*.jpg')))
         self.assertEqual(summary['ok'], 5)
         self.assertEqual(self.redraws, [])
@@ -162,6 +163,24 @@ class PromptPieceTests(unittest.TestCase):
 
 class MotionUsesTheRealPictureTests(Fixture):
     def test_motion_prompts_describe_what_chatgpt_saw(self):
+        # Skills 1.1.0: the motion plan gets "shows"; a picture changed after the review falls back to its own text.
+        self.run_review()
+        self.job['checkpoints']['script']['scenes'] = [{'narration': s['narration'], 'visual_prompt': s['visual_prompt']} for s in self.scenes]
+        scenes = [{'path': str(self.out / f'images-{i:04}.png'), 'duration': 3.0} for i in range(5)]
+        picture(self.out / 'images-0004.png', 251)
+        asked = []
+        pipeline = Pipeline.__new__(Pipeline)
+        pipeline.llm_json = lambda prompt, check, attachments=None: asked.append(prompt) or {'scenes': []}
+        folder = self.out / 'motion'
+        folder.mkdir()
+        with patch.object(cdp_images, 'SCENE_REVIEW_ROOT', self.review_root):
+            motion_clips.action_prompts(pipeline, self.job, scenes, folder, lambda: None, lambda text: None)
+        items = json.loads(asked[0].split('Scenes to plan: ', 1)[1].split('\n', 1)[0])
+        self.assertEqual(items[0]['shows'], 'Mai sits astride her scooter (0).')
+        self.assertEqual(items[4]['shows'], 'Wide shot 4: Mai waits at a red light.')
+
+    def test_a_video_started_before_the_skills_asks_as_before(self):
+        (self.out / 'speech.json').write_text('{}', encoding='utf-8')
         self.run_review()
         self.job['checkpoints']['script']['scenes'] = [{'narration': s['narration'], 'visual_prompt': s['visual_prompt']} for s in self.scenes]
         scenes = [{'path': str(self.out / f'images-{i:04}.png'), 'duration': 3.0} for i in range(5)]

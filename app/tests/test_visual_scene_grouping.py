@@ -42,7 +42,9 @@ class VisualSceneGroupingTests(unittest.TestCase):
         pipeline.voices = Mock()
         pipeline.llm_json = Mock(return_value={'title': 'Xưởng rèn', 'visual_style': 'documentary',
                                               'music_prompt': 'instrumental', 'characters': []})
-        job = self.job('.', duration=45)
+        folder = tempfile.TemporaryDirectory()            # the plan copies the video's skills into its folder
+        self.addCleanup(folder.cleanup)
+        job = self.job(folder.name, duration=45)
         job['request']['workflow_mode'] = 'provided_narration'
         plan = pipeline.plan(job, lambda: None)
         self.assertEqual(plan.get('visual_grouping_version'), 1)

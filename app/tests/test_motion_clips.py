@@ -144,6 +144,11 @@ class AttachTests(unittest.TestCase):
         self.clip_bytes = make_clip(self.root / 'source.mp4', 5.2).read_bytes()
         self.graphs, self.uploads, self.fail_prompts = {}, [], False
         self.real_client = httpx.Client
+        if self.legacy:
+            # A video started before the director skills (2026-12-08): the one-message 1.0.0 flow, no Video QA.
+            (self.root / 'speech.json').write_text('{}', encoding='utf-8')
+
+    legacy = True
 
     def tearDown(self):
         self.temp.cleanup()
@@ -354,6 +359,50 @@ class AttachTests(unittest.TestCase):
             raise Cancelled()
         with self.client(), self.assertRaises(Cancelled):
             motion_clips.attach(self.pipeline, self.job, self.scenes, True, check)
+
+
+class DirectedAttachTests(AttachTests):
+    """The same clips for a video with director skills 1.1.0: motion plan, prompts from the real pictures, Video QA."""
+    legacy = False
+    # These two check the one-message 1.0.0 request; the 1.1.0 requests are covered below and in test_sequence_plan.
+    test_chatgpt_writes_one_action_prompt_per_scene_and_it_is_kept = None
+    test_a_scene_chatgpt_skipped_keeps_the_calm_prompt = None
+
+    def test_planned_prompts_then_video_qa_makes_a_broken_clip_once_more(self):
+        from videostudio import cdp_images
+        retake = ('The crowd stays on the bridge and only the front row takes one careful step forward while the camera stays still. ' * 3).strip()
+        asked = []
+
+        def llm_json(prompt, check, attachments=None):
+            kind = 'plan' if 'Scenes to plan: ' in prompt else 'review' if 'Clips: ' in prompt else 'prompts'
+            asked.append((kind, len(attachments or [])))
+            if kind == 'plan':
+                return {'scenes': [{'index': i, 'camera_move': ('static', 'push_in')[i], 'move_reason': 'Keeps the action readable.',
+                                    'subject_motion': 'person', 'action': 'The crowd steps forward across the planks.',
+                                    'end_frame': 'The crowd stands closer.', 'exception_reason': ''} for i in range(2)]}
+            if kind == 'prompts':
+                return {'scenes': [{'index': i, 'prompt': (f'Scene {i}: the crowd on the bridge steps forward together. ' * 6).strip()} for i in range(2)]}
+            clips = json.loads(prompt.split('Clips: ', 1)[1].split('\n', 1)[0])
+            return {'clips': [{'index': c['index'], 'ok': c['index'] == 0, 'severity': 'none' if c['index'] == 0 else 'severe',
+                               'problems': [] if c['index'] == 0 else ['a second copy of the leader appears'],
+                               'retake_prompt': '' if c['index'] == 0 else retake} for c in clips]}
+
+        self.pipeline.llm_json = llm_json
+        with self.client(), patch.object(cdp_images, 'SCENE_REVIEW_ROOT', self.root / 'review'):
+            out = motion_clips.attach(self.pipeline, self.job, self.scenes, True, lambda: None)
+            self.assertEqual(len(self.graphs), 3)                      # two clips, then one retake of scene 2
+            self.assertEqual(self.graphs['p3']['6']['inputs']['prompt'], retake)
+            self.assertNotEqual(self.graphs['p3']['9']['inputs']['noise_seed'], self.graphs['p2']['9']['inputs']['noise_seed'])
+            self.assertEqual([k for k, _ in asked], ['plan', 'prompts', 'review', 'review'])
+            self.assertEqual([n for _, n in asked], [0, 2, 2, 1])      # starting pictures, then 2x2 sheets
+            self.assertTrue(all('motion_clip' in s for s in out))
+            self.assertTrue(any(line.startswith('Video QA: 1 clip đạt') for line in self.logs))
+            # A second render asks nothing and makes nothing: verdicts, prompts and clips are all kept.
+            asked.clear()
+            motion_clips.attach(self.pipeline, self.job, self.scenes, True, lambda: None)
+        self.assertEqual(asked, [])
+        self.assertEqual(len(self.graphs), 3)
+        self.assertFalse((self.root / 'review').exists() and any((self.root / 'review').rglob('*.jpg')))
 
 
 class VisualTrackTests(unittest.TestCase):

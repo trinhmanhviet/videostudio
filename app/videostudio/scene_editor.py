@@ -198,6 +198,8 @@ class SceneEditor:
                     if digest(r['image_path'])!=r['image_sha256']:raise ValueError('Selected image changed')
                 from .output_layout import allocate_output
                 child=str(uuid.uuid4());output=allocate_output(self.store,c,parent['request'],child)
+                from .skill_loader import inherit
+                inherit(parent['output'],output)  # the new video asks ChatGPT with the parent's skills (H3 prompts stay cached)
                 req=validate_request(dict(parent['request'],quality_mode=head['mode']));now=time.time()
                 snap={'schema_version':1,'parent_job':jid,'editor_version':version,'mode':head['mode'],'actor':'user_selection','confirmed_all':confirm_all,'timeline_sha256':v['timeline_sha256'],'scenes':[{k:r[k] for k in ('scene_id','index','narration','start','end','duration','image_path','image_sha256','edit_id')} for r in v['scenes']]}
                 manifest=output/'visual-edit-snapshot.json';atomic_json(manifest,snap)

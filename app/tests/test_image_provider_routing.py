@@ -1,4 +1,4 @@
-import json
+import json,re
 import tempfile
 import unittest
 import uuid
@@ -146,7 +146,8 @@ class InitialImageProviderRoutingTests(unittest.TestCase):
             return {'path':str(path),'prompt_id':'comfy-'+kind,'assets':[]}
         looks={}
         def llm_json(prompt,check,attachments=None):
-            items=json.loads(prompt.split('Pictures: ',1)[1]);rows=[]
+            if 'Scenes to plan: ' in prompt:return {}   # no picture plan: the writer's texts are drawn (sequence_plan fallback)
+            items=json.loads(re.split(r'(?:Pictures|Picture-to-scene data): ',prompt,maxsplit=1)[1].split('\n',1)[0]);rows=[]
             for item in items:
                 looks[item['index']]=looks.get(item['index'],0)+1
                 bad=item['index']==1 and looks[1]==1
