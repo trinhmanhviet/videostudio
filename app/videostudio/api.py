@@ -1252,6 +1252,9 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
     drive_storage=register_drive_routes(app,store,factory,same_origin,stop,background=worker_enabled)
     from .story_api import register_story_routes
     register_story_routes(app,store,factory,pipeline,voices,same_origin,resume_editing=worker_enabled)
+    from .assistant_api import register_assistant_routes
+    register_assistant_routes(app,store,data_dir=store.path.parent,
+        production_services={'editor':scene_editor,'images':image_jobs,'motion':motion_jobs,'factory':factory,'voices':voices})
 
     static=ROOT/'static'
     if static.is_dir():

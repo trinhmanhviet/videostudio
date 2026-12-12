@@ -24,27 +24,37 @@ class SceneMotionJobs:
         with store.db() as c:
             c.execute('''CREATE TABLE IF NOT EXISTS scene_motion_tasks(id TEXT PRIMARY KEY, job TEXT NOT NULL, scene_index INTEGER NOT NULL,
                 prompt TEXT, attempt INTEGER NOT NULL, state TEXT NOT NULL, error TEXT, created REAL NOT NULL, updated REAL NOT NULL)''')
+            columns={r[1] for r in c.execute('PRAGMA table_info(scene_motion_tasks)')}
+            if 'source_image_sha256' not in columns:c.execute('ALTER TABLE scene_motion_tasks ADD COLUMN source_image_sha256 TEXT')
+            if 'editor_version' not in columns:c.execute('ALTER TABLE scene_motion_tasks ADD COLUMN editor_version INTEGER')
 
     # --- requests -----------------------------------------------------------------------------------------
-    def start(self, jid, index, prompt=None):
+    def start(self, jid, index, prompt=None, expected_image_sha256=None, editor_version=None):
         from .motion_clips import request_retake
         job = self.store.get(jid)
         if job['request'].get('motion_mode') != 'h3':
             raise ValueError('Video này không dùng chuyển động thật')
-        scenes = self.editor.view(jid)['scenes']
+        view = self.editor.view(jid)
+        scenes = view['scenes']
         if type(index) is not int or not 0 <= index < len(scenes):
             raise ValueError('Không có cảnh này')
         if job['state'] in ('queued', 'running', 'retrying'):
             raise ValueError('Video đang chạy; chờ xong rồi tạo lại clip từng cảnh.')
+        from .core import digest
+        source=scenes[index]
+        if expected_image_sha256 is not None and source['image_sha256']!=expected_image_sha256:
+            raise ValueError('Ảnh nguồn đã thay đổi; đọc lại cảnh trước khi tạo clip')
+        if digest(source['image_path'])!=source['image_sha256']:raise ValueError('File ảnh nguồn đã đổi')
         with self.store.db() as c:
             c.execute('BEGIN IMMEDIATE')
+            self.editor._mutable(c,jid,view['version'] if editor_version is None else editor_version)
             if c.execute(f'SELECT 1 FROM scene_motion_tasks WHERE job=? AND scene_index=? AND state IN ({",".join("?" * len(PENDING))})',
                          (jid, index, *PENDING)).fetchone():
                 raise ValueError('Cảnh này đang được làm clip; chờ xong đã.')
             entry = request_retake(Path(job['output']) / 'motion', index, prompt)
             identifier, now = uuid.uuid4().hex, time.time()
-            c.execute('INSERT INTO scene_motion_tasks VALUES(?,?,?,?,?,?,NULL,?,?)',
-                      (identifier, jid, index, entry['prompt'], entry['attempt'], 'queued', now, now))
+            c.execute('INSERT INTO scene_motion_tasks(id,job,scene_index,prompt,attempt,state,error,created,updated,source_image_sha256,editor_version) VALUES(?,?,?,?,?,?,NULL,?,?,?,?)',
+                      (identifier, jid, index, entry['prompt'], entry['attempt'], 'queued', now, now,source['image_sha256'],view['version']))
             self.store.event(c, jid, 'render', 'motion_retake_queued', f'Cảnh {index + 1}: làm lại clip H3 (lần {entry["attempt"]})')
         return self.get(identifier)
 
@@ -99,8 +109,13 @@ class SceneMotionJobs:
         job = self.store.get(task['job'])
         provider = job['checkpoints']['images'].get('image_provider', job['request'].get('image_provider'))
         # Same scene list as scene_editor.export gives the new video (then media.render_scenes).
+        selected=self.editor.view(task['job'])['scenes']
+        from .core import digest
+        source=selected[task['scene_index']]
+        if task.get('source_image_sha256') and (source['image_sha256']!=task['source_image_sha256'] or digest(source['image_path'])!=task['source_image_sha256']):
+            raise ValueError('Ảnh nguồn đã đổi sau khi xếp clip; hãy tạo lại từ cảnh mới')
         scenes = [{'path': r['image_path'], 'duration': r['duration'], 'scene_id': r['scene_id'],
-                   'image_provider': r.get('image_provider')} for r in self.editor.view(task['job'])['scenes']]
+                   'image_provider': r.get('image_provider')} for r in selected]
         scenes = [{**s, 'image_provider': s.get('image_provider', provider)} for s in scenes]
         wide = media.scenes_are_wide(scenes)
         logs = []

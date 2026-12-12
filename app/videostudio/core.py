@@ -98,7 +98,7 @@ def validate_request(data):
 
     required={'idea','voice_id','duration_seconds'}
 
-    allowed={'idea','voice_id','duration_seconds','project','music_volume','pitch','quality_mode','image_provider','image_pool','workflow_mode','meme_engine','meme_input_mode','content_style','flow_batch_size','meta_batch_size','speech_batch_size','text_provider','workflow','edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled','speech_engine','khanh_steps','speech_rhythm','speech_speed','speech_reference_text','story_snapshot','motion_mode'}
+    allowed={'idea','voice_id','duration_seconds','project','music_volume','pitch','quality_mode','image_provider','image_pool','reference_pool','workflow_mode','meme_engine','meme_input_mode','content_style','flow_batch_size','meta_batch_size','speech_batch_size','text_provider','workflow','edit_preset','references_enabled','captions_enabled','music_enabled','sfx_enabled','speech_engine','khanh_steps','speech_rhythm','speech_speed','speech_reference_text','story_snapshot','motion_mode'}
 
     if not isinstance(data,dict) or not required.issubset(set(data)) or not set(data).issubset(allowed):
 
@@ -118,6 +118,7 @@ def validate_request(data):
     # 'pool': real pictures found for the video (image_pool.py), named by image_pool
     if (provider=='pool')!=('image_pool' in data):raise ValueError('image_pool goes with image_provider pool')
     if 'image_pool' in data and (not isinstance(data['image_pool'],str) or not re.fullmatch(r'[0-9a-f]{32}',data['image_pool'])):raise ValueError('Invalid image_pool')
+    if 'reference_pool' in data and (not isinstance(data['reference_pool'],str) or not re.fullmatch(r'[0-9a-f]{32}',data['reference_pool'])):raise ValueError('Invalid reference_pool')
 
     mode=data.get('workflow_mode')
 

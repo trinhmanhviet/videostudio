@@ -50,7 +50,7 @@ def save_pool(pool_id, items, root=None):
                                       encoding='utf-8')
 
 
-def add_picture(pool_id, raw, description, source, kind, number, root=None):
+def add_picture(pool_id, raw, description, source, kind, number, root=None, usage=None):
     """Keep one downloaded picture if it is a real picture of a useful size; returns its pool entry or None."""
     import io
     folder = pool_folder(pool_id, root) / 'pool'
@@ -64,7 +64,10 @@ def add_picture(pool_id, raw, description, source, kind, number, root=None):
             picture.convert('RGB').save(folder / name, quality=92)
     except Exception:
         return None
-    return {'file': f'pool/{name}', 'mo_ta': str(description or '').strip()[:300], 'nguon': str(source or '').strip()[:500], 'kind': kind}
+    entry = {'file': f'pool/{name}', 'mo_ta': str(description or '').strip()[:300], 'nguon': str(source or '').strip()[:500], 'kind': kind}
+    if usage in ('direct', 'reference'):
+        entry['usage'] = usage
+    return entry
 
 
 def compose(source, target, size=CANVAS):
@@ -113,3 +116,62 @@ def match(scenes, pictures, ask):
     except Exception:
         pass
     return fallback, 'round_robin'
+
+
+REFERENCE_MATCH_PROMPT = """Bạn đang chọn những cảnh CẦN DÙNG ảnh tư liệu/ảnh tham chiếu thật do chủ máy đính kèm cho video.
+Chỉ gán số thứ tự ảnh (0..{max_idx}) cho những cảnh thực sự nhắc đến hoặc cần hiển thị đúng đối tượng/tư liệu trong ảnh đó; các cảnh khác để null để AI vẽ bình thường.
+
+Ảnh đính kèm (số thứ tự: mô tả [chế độ]):
+{pictures}
+
+Cảnh (số thứ tự: lời đọc / nội dung hình):
+{scenes}
+
+Trả về đúng một đối tượng JSON: {{"chon": [null hoặc số thứ tự ảnh cho cảnh 0, ...]}} với đúng {count} phần tử."""
+
+
+def match_references(scenes, pictures, ask=None):
+    """Selectively map attached documentary/reference pictures onto matching scenes (`int` or `None`)."""
+    if not scenes or not pictures:
+        return [None] * len(scenes), 'none'
+    if ask is not None:
+        try:
+            prompt = REFERENCE_MATCH_PROMPT.format(
+                max_idx=len(pictures) - 1,
+                pictures='\n'.join(
+                    f'{i}: {p.get("mo_ta") or "ảnh tư liệu"} [{p.get("usage") or "direct"}]'
+                    for i, p in enumerate(pictures)
+                ),
+                scenes='\n'.join(
+                    f'{i}: {str(s.get("narration") or s.get("text") or "")[:220]} / {str(s.get("visual_prompt") or "")[:160]}'
+                    for i, s in enumerate(scenes)
+                ),
+                count=len(scenes),
+            )
+            answer = ask(prompt)
+            chosen = answer.get('chon') if isinstance(answer, dict) else None
+            if (
+                isinstance(chosen, list)
+                and len(chosen) == len(scenes)
+                and all(c is None or (type(c) is int and 0 <= c < len(pictures)) for c in chosen)
+            ):
+                return chosen, 'chatgpt'
+        except Exception:
+            pass
+    # Deterministic fallback: keyword overlap between picture description and scene text
+    mapped = []
+    pic_tokens = [
+        {w for w in re.findall(r'\w{3,}', (p.get('mo_ta') or '').lower())}
+        for p in pictures
+    ]
+    for s in scenes:
+        hay = (str(s.get('narration') or '') + ' ' + str(s.get('visual_prompt') or '')).lower()
+        best_i, best_score = None, 0
+        for pi, toks in enumerate(pic_tokens):
+            score = sum(1 for t in toks if t in hay)
+            if score > best_score:
+                best_i, best_score = pi, score
+        mapped.append(best_i if best_score >= 2 else None)
+    if not any(m is not None for m in mapped):
+        mapped[0] = 0
+    return mapped, 'keyword_fallback'

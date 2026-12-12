@@ -43,7 +43,8 @@
       if(options.openLegacySceneEditor)menu.append(button('Mở phòng chỉnh sửa cảnh',()=>options.openLegacySceneEditor(id)));
       if(model.meme){const a=node('a','button secondary','Mở phòng sửa meme');a.href='/meme-editor?job='+encodeURIComponent(id);menu.append(a);}else if(options.openEditWorkspace)menu.append(button('Mở bàn dựng',()=>options.openEditWorkspace(id)));
       if(['queued','running','retrying'].includes(job.state))menu.append(button('Dừng video',async()=>{if(global.confirm('Dừng video và giữ những bước đã hoàn tất?')){await post(base+'/cancel');await refresh(true);}}));
-      heading.append(add(node('div','sd-header-actions'),folder,more));
+      const askAssistant=button('✨ Hỏi Trợ lý AI',()=>global.AssistantWorkspace?.openWithContext?.({job_id:id,project:job.request?.project||job.project||''}));
+      heading.append(add(node('div','sd-header-actions'),askAssistant,folder,more));
       const status=add(node('section','sd-status '+(['failed','cancelled'].includes(job.state)?'attention':'')),add(node('div'),node('strong','',job.state==='completed'?'Video đã hoàn tất':job.state==='failed'?'Tạm dừng ở bước '+(RESUME[job.stage]||job.stage):job.state==='cancelled'?'Video đã dừng':'Đang '+(RESUME[job.stage]||'chuẩn bị')),node('p','notice',job.diagnostics?.reason||job.error||job.latest_event?.message||'Các bước hoàn tất được lưu để tiếp tục khi cần.')));
       if(retryPayload(job)!==null)status.append(button(model.resumeLabel,retry,'sd-primary'));
       const provider=select([['','Đổi dịch vụ ảnh…'],['comfy','ComfyUI'],['flow','Google Flow'],['chatgpt','ChatGPT'],['meta','Meta AI']],'',resetProvider);provider.disabled=!cp.speech||['running','queued','retrying'].includes(job.state);provider.title='Tạo lại toàn bộ bộ ảnh; giữ lời đọc và nhạc';status.append(provider);
@@ -83,6 +84,7 @@
     }
     function drawInspector(root,row,model){
       root.append(node('h3','','Cảnh '+String(row.index+1).padStart(2,'0')));const url=safeImage(row);if(url){const image=node('img','sd-inspector-image');image.src=url;image.alt='Ảnh cảnh đang chọn';root.append(image);}else root.append(node('div','sd-inspector-empty','Ảnh sẽ xuất hiện tại đây'));
+      root.append(button('✨ Hỏi Trợ lý AI về cảnh này',()=>global.AssistantWorkspace?.openWithContext?.({job_id:id,project:state.job?.request?.project||state.job?.project||'',scene_index:row.index+1,scene_id:row.scene_id,narration:row.narration||''})));
       add(root,node('h4','','Lời kể'),node('p','sd-narration',row.narration||'Chưa có lời kể'));
       if(row.audio_url){const audio=node('audio');audio.controls=true;audio.preload='none';audio.src=scopedURL(row.audio_url,id);root.append(audio);}
       if(state.snapshot.motion)drawMotion(root,row);

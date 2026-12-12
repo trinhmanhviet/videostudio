@@ -173,11 +173,16 @@ class SceneEditor:
         hashes={a['path']:a['sha256'] for a in cp['assets']}
         if str(p) not in hashes or not p.is_file() or digest(p)!=hashes[str(p)]:raise ValueError('Audio artifact changed')
         return p
-    def export(self,jid,version,key,confirm_all=False):
+    def export(self,jid,version,key,confirm_all=False,portrait_title=None):
         if not isinstance(key,str) or not 1<=len(key)<=150:raise ValueError('Idempotency-Key required (max 150)')
         if type(confirm_all) is not bool:raise ValueError('confirm_all must be boolean')
         idem='scene-export:'+key
         v=self.view(jid);parent=self.store.get(jid)
+        if portrait_title is None:portrait_title=parent['checkpoints']['images'].get('portrait_title')
+        if portrait_title is not None:
+            from .bilingual_captions import TITLE_MAX
+            if not isinstance(portrait_title,str) or not portrait_title.strip() or len(portrait_title)>TITLE_MAX or not portrait_title.isprintable() or any(ch in portrait_title for ch in '\\{}<>'):
+                raise ValueError(f'portrait_title must be nonempty plain single-line text (max {TITLE_MAX} characters)')
         with self.store.db() as c:
             c.execute('BEGIN IMMEDIATE')
             from .project_lifecycle import reject_retired_job
@@ -187,6 +192,8 @@ class SceneEditor:
             old=c.execute('SELECT j.id,e.* FROM jobs j LEFT JOIN scene_exports e ON e.child=j.id WHERE j.idem=?',(idem,)).fetchone()
             if old:
                 if old['parent']!=jid or old['version']!=version or old['confirm_all']!=int(confirm_all):raise ValueError('Idempotency key already used for another editor snapshot')
+                saved=c.execute("SELECT value FROM checkpoints WHERE job=? AND stage='images'",(old['id'],)).fetchone()
+                if not saved or json.loads(saved['value']).get('portrait_title')!=portrait_title:raise ValueError('Idempotency key already used for another portrait_title')
                 child=old['id']
             else:
                 head=self._mutable(c,jid,version)
@@ -202,10 +209,12 @@ class SceneEditor:
                 inherit(parent['output'],output)  # the new video asks ChatGPT with the parent's skills (H3 prompts stay cached)
                 req=validate_request(dict(parent['request'],quality_mode=head['mode']));now=time.time()
                 snap={'schema_version':1,'parent_job':jid,'editor_version':version,'mode':head['mode'],'actor':'user_selection','confirmed_all':confirm_all,'timeline_sha256':v['timeline_sha256'],'scenes':[{k:r[k] for k in ('scene_id','index','narration','start','end','duration','image_path','image_sha256','edit_id')} for r in v['scenes']]}
+                if portrait_title is not None:snap['portrait_title']=portrait_title
                 manifest=output/'visual-edit-snapshot.json';atomic_json(manifest,snap)
                 cps={s:copy.deepcopy(parent['checkpoints'][s]) for s in ('plan','research','script','speech','subtitles','music')}
                 images=[{'path':r['image_path'],'duration':r['duration'],'scene_id':r['scene_id'],'image_provider':r.get('image_provider')} for r in v['scenes']]
                 cps['images']={'scenes':images,'assets':[asset(r['path']) for r in images]+[asset(manifest)],'editor_snapshot':str(manifest),'visual_qa_status':'not_checked','visual_qa_required':False,'review_source':'quick','automatic_visual_review':False}
+                if portrait_title is not None:cps['images']['portrait_title']=portrait_title
                 if parent['state']=='completed' and parent['checkpoints'].get('verify',{}).get('verified') is True:
                     video=Path(parent['checkpoints']['render']['video'])
                     video_asset=next((a for a in parent['checkpoints']['render'].get('assets',[]) if Path(a['path']).resolve()==video.resolve()),None)
@@ -241,9 +250,10 @@ class SceneEditor:
                 if (Path(parent['output'])/'final-script.json').is_file():shutil.copy2(Path(parent['output'])/'final-script.json',output/'final-script.json')
                 if (Path(parent['output'])/'subtitles-bilingual.json').is_file():shutil.copy2(Path(parent['output'])/'subtitles-bilingual.json',output/'subtitles-bilingual.json')  # no second translation
                 atomic_json(output/'brief.json',dict(req,job_id=child,parent_job=jid,revision_type='image_edit'))
+                for stage,cp in cps.items():atomic_json(output/(stage+'.json'),cp)
                 c.execute('INSERT INTO jobs(id,idem,request,state,stage,output,created,updated) VALUES(?,?,?,?,?,?,?,?)',(child,idem,json.dumps(req,ensure_ascii=False,sort_keys=True),'queued','render',str(output),now,now))
                 for stage,cp in cps.items():
-                    c.execute('INSERT INTO checkpoints VALUES(?,?,?)',(child,stage,json.dumps(cp,ensure_ascii=False)));atomic_json(output/(stage+'.json'),cp)
+                    c.execute('INSERT INTO checkpoints VALUES(?,?,?)',(child,stage,json.dumps(cp,ensure_ascii=False)))
                 c.execute('INSERT INTO scene_exports VALUES(?,?,?,?,?)',(child,jid,version,int(confirm_all),fingerprint(snap)))
                 self.store.event(c,child,'render','image_revision_created','Frozen visual edit from '+jid)
         return self.store.get(child)
@@ -253,6 +263,7 @@ class SceneEditor:
             path=Path(cp['editor_snapshot']);snap=json.loads(path.read_text(encoding='utf8'))
             with self.store.db() as c:record=c.execute('SELECT snapshot_sha256 FROM scene_exports WHERE child=?',(j['id'],)).fetchone()
             if not record or fingerprint(snap)!=record['snapshot_sha256'] or snap.get('actor')!='user_selection' or snap.get('mode')!=j['request'].get('quality_mode','quick'):raise ValueError('Export approval provenance changed')
+            if snap.get('portrait_title')!=cp.get('portrait_title'):raise ValueError('Export approval provenance changed: portrait_title')
             if self._layout(j)[1]!=snap['timeline_sha256']:raise ValueError('Export narration/timeline changed')
             # Verify frozen paths/order/timeline against the exact checkpoint being rendered.
             if len(snap['scenes'])!=len(cp['scenes']):raise ValueError('Export snapshot scene count changed')

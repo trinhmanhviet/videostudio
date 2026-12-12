@@ -64,7 +64,8 @@ def wide_image_prompt(prompt):
 # People must act the moment, not pose; reference portraits otherwise get copied as a stiff front-facing stance.
 NATURAL_ACTING=('The people are caught in the middle of the described action, with posture, gesture and facial expression '
                 'that show the emotion of the moment; candid, unposed, nobody looks at the camera.')
-NO_GORE='No blood, open wounds or exposed human remains.'
+NO_GORE=('No graphic gore, exposed organs or detailed open wounds. '
+         'Keep any story-required blood restrained and non-graphic; do not invent injuries.')
 _CHARACTER_ENTRY=re.compile(r';\s+(?=[^;:|]{1,80}:\s)')
 
 
@@ -277,12 +278,53 @@ SCENE_LINE_LIMIT = 240
 _POSE_IN_LOOKS=re.compile(r'\b(?:standing|sitting|seated)\s+(?=(?:about\s+|around\s+|roughly\s+)?\d)',re.I)
 # People must be easy to tell apart on screen; unspecified looks are designed, never left blank.
 # A run of identical mid shots of people standing in rooms looks like a catalogue, not a story.
+# How many more times llm_json asks when ChatGPT answered nothing at all (the daemon reports ask_again).
+ASK_AGAIN_TIMES=2
+UNSENT_SIGNS=('no prompt sent','no request sent','nothing sent')
+UNSENT_PAUSE=10   # seconds before trying again after a browser hiccup that sent nothing
+# A provided narration longer than this is sent to ChatGPT in parts (see Pipeline._provided_script_draft).
+PROVIDED_LINES_PER_REQUEST=40
+def closed_json(text):
+    """JSON text read as it is, or, when it only lacks closing brackets at the end, read with them added.
+    2026-12-08, Satoshi: ChatGPT wrote 15 motion-prompt answers as a JSON string inside your_response that stopped at
+    '..."}]' (the final '}' missing); 60 scenes fell back to the default prompt although every answer was there.
+    Anything else that does not read returns None."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    stack=[];quoted=False;escaped=False
+    for ch in text:
+        if quoted:
+            if escaped:escaped=False
+            elif ch=='\\':escaped=True
+            elif ch=='"':quoted=False
+        elif ch=='"':quoted=True
+        elif ch in '{[':stack.append('}' if ch=='{' else ']')
+        elif ch in '}]':
+            if not stack or stack.pop()!=ch:return None
+    if quoted or not stack or len(stack)>3:return None
+    try:
+        return json.loads(text+''.join(reversed(stack)))
+    except ValueError:
+        return None
+
+
+def _plan_character_id(raw,taken=()):
+    """A character id the rest of the pipeline accepts ([a-z][a-z0-9_-]{0,39}), made from what ChatGPT wrote:
+    lower case, other characters as "_", a leading "c_" when it does not start with a letter, unique in the plan."""
+    cid=re.sub(r'[^a-z0-9_-]+','_',str(raw).strip().lower()).strip('_-')
+    if not cid or not cid[0].isalpha() or not cid.isascii():cid='c_'+cid
+    cid=cid[:40];base=cid[:36];n=2
+    while cid in taken:cid=f'{base}_{n}';n+=1
+    return cid
 def _planner_rules(j=None):
     """The scene planner's rules this video asks ChatGPT with (skills/scene-planner, skill_loader.py): the landscape
     frame, shot variety with physical logic, and clearly different people. Told to the script writer up front;
     without_vertical_wording stays as the safety net when it still writes an aspect ratio."""
     skill=skill_loader.for_job(j,'scene-planner')
-    return (skill.text('shared/landscape-frame.md')+' ',skill.text('references/shot-variety.md')+' ',
+    attention_rules=skill.text('shared/attention-control.md')+' ' if skill.has('shared/attention-control.md') else ''
+    return (skill.text('shared/landscape-frame.md')+' ',attention_rules+skill.text('references/shot-variety.md')+' ',
             skill.text('references/distinct-characters.md')+' ')
 # The repository's texts, for code and tests without a video.
 WRITER_LANDSCAPE,SHOT_VARIETY,DISTINCT_CHARACTERS=_planner_rules()
@@ -540,7 +582,7 @@ class Pipeline:
         else:
             add('production_acceptance',engineering,'Supervised engineering acceptance scope ONLY, not production release. Tab-close unattended, full quality and multi-duration acceptance remain incomplete.' if engineering else 'Production release locked pending full acceptance. No fake completion.')
         return {'ready':all(x['ok'] for x in checks),'engineering_only':engineering,'text_transport':transport,'checks':checks,'voice_warnings':catalog['warnings']}
-    def llm_json(self,prompt,check,attachments=None):
+    def llm_json(self,prompt,check,attachments=None,isolated=False):
         """attachments: 1-4 pictures ChatGPT should look at (only the dedicated ChatGPT browser can take them)."""
         check()
         transport=os.getenv('VS_LLM_TRANSPORT','cdp')
@@ -548,6 +590,8 @@ class Pipeline:
         if transport in ('extension','chrome','webauth'):
             if requested=='gemini':raise PermanentError('This text transport supports ChatGPT only; select ChatGPT or change the server transport explicitly')
         elif requested in ('chatgpt','gemini'):transport='gemini' if requested=='gemini' else 'cdp'
+        if isolated and (transport!='cdp' or not attachments):
+            raise PermanentError('Independent attention observation requires pictures and the dedicated ChatGPT browser')
         if attachments and transport!='cdp':raise PermanentError('Pictures can only be sent through the dedicated ChatGPT browser')
         if transport in ('cdp','gemini'):
             cdp_url=os.getenv('VS_CDP_DAEMON_URL','http://127.0.0.1:8879').rstrip('/')
@@ -556,19 +600,35 @@ class Pipeline:
                 raise PermanentError('Only loopback CDP daemon permitted')
             job=getattr(getattr(self,'context',None),'job',None)
             if not job:raise PermanentError('Scoped CDP job context required')
+            if isolated:
+                original=hashlib.sha256(str(job).encode('utf8')).hexdigest()[:16]
+                identity=hashlib.sha256(json.dumps([prompt,[digest(Path(a)) for a in attachments]],ensure_ascii=False).encode('utf8')).hexdigest()[:20]
+                job='attention-'+original+'-'+identity
             route='/api/gemini' if transport=='gemini' else '/api/chat'
             body={'prompt':prompt,'job_id':job,**({'attachments':[str(a) for a in attachments]} if attachments else {})}
-            r=wait_cancellable(lambda:httpx.post(f"{cdp_url}{route}",json=body,headers={'X-VS-Client':'videostudio'},timeout=720,trust_env=False),check)
-            try:
-                data=r.json()
-            except Exception:
-                raise PermanentError(f'CDP daemon error HTTP {r.status_code}: {r.text[:500]}')
+            # ask_again: ChatGPT answered nothing; the daemon put the request back, so it is simply asked again (in a
+            # new chat) up to ASK_AGAIN_TIMES more times here, instead of failing the step or a director plan.
+            for again in range(ASK_AGAIN_TIMES+1):
+                r=wait_cancellable(lambda:httpx.post(f"{cdp_url}{route}",json=body,headers={'X-VS-Client':'videostudio'},timeout=720,trust_env=False),check)
+                try:
+                    data=r.json()
+                except Exception:
+                    raise PermanentError(f'CDP daemon error HTTP {r.status_code}: {r.text[:500]}')
+                code=str(data.get('code') or '')
+                # A browser hiccup before anything was typed or sent ("Composer unavailable; no prompt sent") is safe
+                # to try again after a short pause; the step is not failed for it.
+                unsent=code in ('browser_unavailable','gemini_unavailable') and any(x in str(data.get('error') or '') for x in UNSENT_SIGNS)
+                if r.status_code==200 or not (code=='ask_again' or unsent) or again==ASK_AGAIN_TIMES:break
+                if unsent:
+                    for _ in range(UNSENT_PAUSE):check();time.sleep(1)
+                check()
             if r.status_code!=200:
                 code=str(data.get('code') or '')
                 detail=(code+': ' if code else '')+str(data.get('error') or r.text[:500])
                 if code=='delivery_indeterminate':
                     raise UncertainDeliveryError(detail)
-                if code in ('browser_unavailable','gemini_unavailable'):
+                # ask_again still after the extra tries: the step is retried later like a browser hiccup.
+                if code in ('browser_unavailable','gemini_unavailable','ask_again'):
                     raise TransientBrowserError(detail)
                 raise PermanentError(detail)
             check()
@@ -579,12 +639,9 @@ class Pipeline:
                 if isinstance(yr, dict):
                     res = yr
                 elif isinstance(yr, str):
-                    try:
-                        parsed_yr = json.loads(yr)
-                        if isinstance(parsed_yr, dict):
-                            res = parsed_yr
-                    except Exception:
-                        pass
+                    parsed_yr = closed_json(yr)
+                    if isinstance(parsed_yr, dict):
+                        res = parsed_yr
             return res
         if transport in ('chrome','extension'):
             if not hasattr(self,'exchanges') or not getattr(self.context,'job',None):raise PermanentError('Chrome exchange context unavailable')
@@ -791,9 +848,13 @@ class Pipeline:
             if not all(isinstance(d.get(k),str) and d[k].strip() for k in ('title','visual_style','music_prompt')):raise ValueError('Invalid supplied-narration visual plan')
             if d.get('characters') is None:d['characters']=[]  # narration with no people: the model may leave the field out
             if not isinstance(d.get('characters'),list):raise ValueError('Visual plan characters must be a list')
+            seen_ids=set()
             for character in d['characters']:
                 if not isinstance(character,dict) or not isinstance(character.get('character_id'),str) or not isinstance(character.get('name'),str) or not isinstance(character.get('description'),str):raise ValueError('Invalid visual-plan character')
-                if not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}',character['character_id']):raise ValueError('Invalid visual-plan character ID')
+                # ChatGPT sometimes writes "CHAR_001" (2026-12-08, Satoshi): the same id in lower case, never a failed video.
+                cid=_plan_character_id(character['character_id'],seen_ids)
+                if not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}',cid):raise ValueError('Invalid visual-plan character ID')
+                character['character_id']=cid;seen_ids.add(cid)
             return {**d,'visual_grouping_version':VISUAL_GROUPING_VERSION}
         if mode=='research':
             prompt_text=(('Use ChatGPT High reasoning and available web search to research the factual topic. ' if transport=='cdp' else 'Develop a cautious, explicitly unverified background summary from existing model knowledge; live Web Search is not attested through this transport. ')+'Give useful information directly, not just links. '
@@ -1028,31 +1089,65 @@ class Pipeline:
             'must have the same group ID, identical visual_prompt and identical character_ids. '
             'Change groups when the location, time, visible subject or depicted action changes. '
             if grouping_enabled(j) else '')
-        response=self.llm_json('Create visual metadata only for the provided narration lines. Do NOT return narration, rewrite, summarize, expand, or reorder the text. '
+        instructions=('Create visual metadata only for the provided narration lines. Do NOT return narration, rewrite, summarize, expand, or reorder the text. '
             'Return JSON {"scenes":[{"line_id":str,"visual_prompt":str,"character_ids":[str]}],"characters":[{"character_id":str,"name":str,"appearance_evidence":[str]}]}. '
             'Return every line ID exactly once. character_ids must list every planned character visible in that image, and only planned characters. Keep each character appearance consistent by incorporating its exact description into every relevant visual prompt. '
             +landscape+distinct+variety+
             'For recurring characters, appearance_evidence must be exact short phrases copied from those scene visual prompts. '
-            +grouping_rules+json.dumps({'line_ids':line_ids,'narration_lines':lines,'visual_style':plan.get('visual_style',''),'planned_characters':planned},ensure_ascii=False),check)
-        raw=response.get('scenes')
-        if not isinstance(raw,list) or len(raw)!=len(lines):raise ValueError('Visual metadata must cover every narration line exactly once')
-        by_id={}
-        for item in raw:
-            if not isinstance(item,dict) or 'narration' in item:raise ValueError('Visual-only mapping must not contain narration')
-            line_id=item.get('line_id');prompt=item.get('visual_prompt');ids=item.get('character_ids',[])
-            if line_id not in line_ids or line_id in by_id:raise ValueError('Missing, duplicate, or unknown visual line ID')
-            if not isinstance(prompt,str) or not prompt.strip() or not isinstance(ids,list):raise ValueError('Invalid visual metadata')
-            if any(not isinstance(cid,str) or cid not in character_map for cid in ids):raise ValueError('Unknown planned character ID in visual mapping')
-            descriptions=[f"{character_map[cid].get('name','Character')}: {character_map[cid].get('description','')}" for cid in ids]
-            consistent='; '.join(x for x in descriptions if x.strip().split(': ',1)[-1])
-            visual=' | '.join(x for x in (plan.get('visual_style',''),consistent,prompt.strip()) if x)
-            by_id[line_id]={'scene_id':line_id,'narration':lines[line_ids.index(line_id)],'visual_prompt':visual,'character_ids':ids}
-            if grouping_enabled(j):by_id[line_id]['visual_group_id']=item.get('visual_group_id')
+            +grouping_rules)
+        # 2026-12-08: one answer for a whole long narration (132 lines, ~145 KB of JSON) came back empty from ChatGPT
+        # three times. Long narrations are asked in parts of at most PROVIDED_LINES_PER_REQUEST lines; a short one keeps
+        # the single request it always had (same prompt, so saved answers and old videos do not change).
+        size=PROVIDED_LINES_PER_REQUEST
+        count=-(-len(lines)//size);size=-(-len(lines)//count)
+        parts=[(start,min(start+size,len(lines))) for start in range(0,len(lines),size)]
+        payload={'visual_style':plan.get('visual_style',''),'planned_characters':planned}
+        by_id={};characters={};raw_prompts={}
+        for number,(start,end) in enumerate(parts,1):
+            ids_part=line_ids[start:end]
+            if len(parts)==1:
+                prompt=instructions+json.dumps({'line_ids':ids_part,'narration_lines':lines[start:end],**payload},ensure_ascii=False)
+            else:
+                prompt=(instructions+f'This is part {number} of {len(parts)} of one narration. Return metadata only for this part\'s line_ids; '
+                    'context_before and context_after are neighbouring lines for continuity only, never return them. '
+                    'Keep characters, places and visual style consistent with previous_visual_prompt. '
+                    'Write the JSON directly in your reply; do not run code or use tools to build it. '
+                    +json.dumps({'line_ids':ids_part,'narration_lines':lines[start:end],
+                                 'context_before':lines[max(0,start-3):start],'context_after':lines[end:end+3],
+                                 'previous_visual_prompt':raw_prompts.get(line_ids[start-1],'') if start else '',**payload},ensure_ascii=False))
+            response=self.llm_json(prompt,check)
+            if not isinstance(response,dict):raise ValueError('Invalid visual metadata')
+            raw=response.get('scenes')
+            if not isinstance(raw,list) or len(raw)!=len(ids_part):raise ValueError('Visual metadata must cover every narration line exactly once')
+            for item in raw:
+                if not isinstance(item,dict) or 'narration' in item:raise ValueError('Visual-only mapping must not contain narration')
+                line_id=item.get('line_id');prompt=item.get('visual_prompt');ids=item.get('character_ids',[])
+                if line_id not in ids_part or line_id in by_id:raise ValueError('Missing, duplicate, or unknown visual line ID')
+                if not isinstance(prompt,str) or not prompt.strip() or not isinstance(ids,list):raise ValueError('Invalid visual metadata')
+                if any(not isinstance(cid,str) or cid not in character_map for cid in ids):raise ValueError('Unknown planned character ID in visual mapping')
+                descriptions=[f"{character_map[cid].get('name','Character')}: {character_map[cid].get('description','')}" for cid in ids]
+                consistent='; '.join(x for x in descriptions if x.strip().split(': ',1)[-1])
+                visual=' | '.join(x for x in (plan.get('visual_style',''),consistent,prompt.strip()) if x)
+                raw_prompts[line_id]=prompt.strip()
+                by_id[line_id]={'scene_id':line_id,'narration':lines[line_ids.index(line_id)],'visual_prompt':visual,'character_ids':ids}
+                if grouping_enabled(j):
+                    group=item.get('visual_group_id')
+                    # Parts are written separately, so the same label in two parts is not the same picture.
+                    if len(parts)>1 and isinstance(group,str) and group.strip():group=f'p{number}-{group.strip()}'[:80]
+                    by_id[line_id]['visual_group_id']=group
+            part_characters=response.get('characters',[])
+            if not isinstance(part_characters,list):raise ValueError('Invalid visual character manifest')
+            for c in part_characters:
+                if len(parts)==1 or not isinstance(c,dict) or not isinstance(c.get('character_id'),str):
+                    characters[len(characters)]=c;continue
+                kept=characters.setdefault(c['character_id'],{**c,'appearance_evidence':[]})
+                evidence=c.get('appearance_evidence')
+                if not isinstance(evidence,list) or not isinstance(kept.get('appearance_evidence'),list):kept['appearance_evidence']=evidence;continue
+                kept['appearance_evidence']+=[x for x in evidence if x not in kept['appearance_evidence']]
         if set(by_id)!=set(line_ids):raise ValueError('Visual metadata does not cover all narration IDs')
         scenes=[by_id[line_id] for line_id in line_ids]
         if grouping_enabled(j):scenes=group_supplied_scenes(scenes,split_caption_lines,music_prompt=plan.get('music_prompt','instrumental'))
-        characters=response.get('characters',[])
-        if not isinstance(characters,list):raise ValueError('Invalid visual character manifest')
+        characters=list(characters.values())
         if flow_reference_enabled(j):
             valid_ids=set(character_map)
             for c in characters:
@@ -2291,11 +2386,51 @@ class Pipeline:
         if comfy_refs:
             reference_mode='comfy_character_portraits'
             for ref in comfy_refs.values():assets.append(asset(Path(ref['portrait_path'])))
+        attached_refs=[];attached_plan=[None]*len(scenes_items)
+        if provider=='comfy' and j.get('request',{}).get('reference_pool'):
+            from .image_pool import load_pool,compose as compose_pool_image,match_references
+            try:attached_refs=load_pool(j['request']['reference_pool'])
+            except (ValueError,OSError):attached_refs=[]
+            if attached_refs:
+                ref_plan_path=Path(j['output'])/'reference-pool-match.json'
+                ref_plan=json.loads(ref_plan_path.read_text(encoding='utf8')) if ref_plan_path.is_file() else {}
+                ref_key=[p['file'] for p in attached_refs]
+                if (
+                    ref_plan.get('pool')!=j['request']['reference_pool']
+                    or ref_plan.get('pictures')!=ref_key
+                    or len(ref_plan.get('chon',[]))!=len(scenes_items)
+                ):
+                    check()
+                    from .story_editor import ask_chatgpt
+                    chosen,by=match_references(scenes_items,attached_refs,lambda prompt:ask_chatgpt(j['id']+'-ref-match',prompt,attempts=2))
+                    ref_plan={'pool':j['request']['reference_pool'],'pictures':ref_key,'chon':chosen,'by':by}
+                    tmp_ref=ref_plan_path.with_suffix('.part');tmp_ref.write_text(json.dumps(ref_plan),encoding='utf8');tmp_ref.replace(ref_plan_path)
+                attached_plan=ref_plan['chon']
+                for r_idx,r_pic in enumerate(attached_refs):
+                    r_cid=f'__attached_ref_{r_idx}'
+                    r_path=Path(r_pic['path'])
+                    comfy_refs[r_cid]={'character_id':r_cid,'name':r_pic.get('mo_ta') or f'Documentary reference {r_idx+1}','portrait_path':str(r_path),'portrait_sha256':digest(r_path)}
+                    assets.append(asset(r_path))
+                if reference_mode=='not_applicable':reference_mode='attached_reference_pool'
         for i,u in enumerate(scenes_items):
             check()
             if getattr(self,'store',None):self.store.log(j['id'],'images',f'Đang tạo hình ảnh: cảnh {i+1}/{total} ({provider})...')
             kind=f'images-{i:04}';path=Path(j['output'])/(kind+'.png');checkpoint=path.with_suffix('.checkpoint.json')
             saved=json.loads(checkpoint.read_text(encoding='utf8')) if checkpoint.is_file() else {}
+            matched_ref_idx=attached_plan[i] if i<len(attached_plan) else None
+            matched_ref=attached_refs[matched_ref_idx] if (matched_ref_idx is not None and matched_ref_idx<len(attached_refs)) else None
+            if provider=='comfy' and matched_ref and (matched_ref.get('usage') or 'direct')=='direct':
+                source_sha=digest(Path(matched_ref['path']))
+                if not (path.is_file() and saved.get('provider')=='reference_direct' and saved.get('sha256')==digest(path) and saved.get('source_sha256')==source_sha):
+                    compose_pool_image(matched_ref['path'],path)
+                    saved_direct={'sha256':digest(path),'prompt':u['visual_prompt'],'provider':'reference_direct','source':matched_ref['file'],'source_sha256':source_sha,'mo_ta':matched_ref.get('mo_ta'),'task_id':kind,'width':1920,'height':1080}
+                    tmp_d=checkpoint.with_suffix('.part.json');tmp_d.write_text(json.dumps(saved_direct,ensure_ascii=False),encoding='utf8');tmp_d.replace(checkpoint)
+                scenes.append({'path':str(path),'duration':u['duration'],'character_mentions':[]});assets.append(asset(path))
+                continue
+            if provider=='comfy' and matched_ref and matched_ref.get('usage')=='reference':
+                r_cid=f'__attached_ref_{matched_ref_idx}'
+                u=dict(u,character_ids=[r_cid,*[c for c in (u.get('character_ids') or []) if c!=r_cid]])
+                scenes_items[i]=u
             saved_provider=saved.get('provider','comfy')
             scene_mentions=self._flow_scene_mentions(u,references) if provider=='flow' else []
             legacy_reference_data=saved.get('reference_media_ids',[]) or saved.get('reference_identity',[])
@@ -2345,6 +2480,12 @@ class Pipeline:
             if getattr(self,'store',None):self.store.log(j['id'],'images',text)
         def redraw(i,scene_text,attempt):
             u=scenes_items[i];kind=f'images-{i:04}';path=out/(kind+'.png');checkpoint=path.with_suffix('.checkpoint.json')
+            if checkpoint.is_file():
+                try:
+                    if json.loads(checkpoint.read_text(encoding='utf8')).get('provider')=='reference_direct':
+                        return
+                except (OSError,ValueError):
+                    pass
             fixed=dict(u,visual_prompt=with_scene(u['visual_prompt'],scene_text) if scene_text else u['visual_prompt'])
             # Own Comfy receipt per attempt (never the first drawing's), own seed so even the same text gives a new picture.
             graph,scene_refs=self._comfy_scene_graph(j,fixed,i,'videostudio/'+j['id']+f'-{kind}-redraw-{attempt}',comfy_refs,check,
@@ -2530,6 +2671,7 @@ class Pipeline:
         cues=caption_cues(j['checkpoints']['speech']['utterances'])
         title=j['checkpoints'].get('plan',{}).get('title') or j['request'].get('project') or ''
         english,short_title=translate(self.llm_json,title,[cue[2] for cue in cues],Path(j['output'])/'subtitles-bilingual.json',check)
+        short_title=j['checkpoints'].get('images',{}).get('portrait_title') or short_title
         return write_two_formats(cues,english,short_title,timeline_duration(j),j['output'])
     def verify(self,j,check):
         if j.get('request',{}).get('workflow_mode')=='story_narration':from . import story_pipeline;return story_pipeline.verify(self,j,check)

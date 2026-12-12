@@ -33,6 +33,16 @@ class SceneMotionTests(unittest.TestCase):
         self.pipeline = FakePipeline()
         self.jobs = SceneMotionJobs(self.store, self.editor, self.pipeline)
 
+    def test_queued_clip_refuses_a_source_image_changed_before_execution(self):
+        view=self.editor.view(self.job['id']);row=view['scenes'][0]
+        task=self.jobs.start(self.job['id'],0,expected_image_sha256=row['image_sha256'],editor_version=view['version'])
+        self.editor.replace(self.job['id'],row['scene_id'],picture('green'),'cover',view['version'])
+        with patch('videostudio.motion_clips.attach') as attach:
+            self.assertTrue(self.jobs.step('owner'))
+            attach.assert_not_called()
+        self.assertEqual(self.jobs.get(task['id'])['state'],'failed')
+        self.assertIn('đổi',self.jobs.get(task['id'])['error'])
+
     def test_a_retake_is_queued_with_the_owners_prompt_and_made_from_the_chosen_picture(self):
         view = self.editor.view(self.job['id'])
         self.editor.replace(self.job['id'], view['scenes'][1]['scene_id'], picture('green'), 'cover', view['version'])
