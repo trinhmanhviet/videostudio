@@ -1,0 +1,1 @@
+Every scene picture is a wide landscape 16:9 frame (the vertical copy is made later by adding bands above and below). Compose for that shape and never write an aspect ratio or orientation such as 9:16, vertical or portrait format into visual_style or any visual_prompt.

@@ -79,6 +79,12 @@ def _sha(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def _passing(error):
+    """A browser hiccup or a sent request whose answer is still to be read back: the step is retried and the plan is
+    made then. Only a real failure (bad answers, refusals) is saved as a fallback, which is kept for good."""
+    return type(error).__name__ in ('TransientBrowserError', 'UncertainDeliveryError')
+
+
 def _exception(row):
     reason = _text(row.get('exception_reason'), 300)
     return reason if len(reason) >= EXCEPTION_MIN else ''
@@ -119,7 +125,7 @@ def _unexcused(rows, flagged):
     return out
 
 
-def clean_visual(raw, wanted, characters=()):
+def clean_visual(raw, wanted, characters=(), require_attention=False):
     """(valid picture-plan rows by index, {index: why a row was refused})."""
     rows, refused = {}, {}
     known = set(characters)
@@ -147,10 +153,18 @@ def clean_visual(raw, wanted, characters=()):
         if not location:
             refused[index] = 'location is empty'
             continue
+        extra = {}
+        if require_attention or 'attention_intents' in row or 'attention_targets' in row:
+            from .attention import clean_plan
+            try:
+                extra = clean_plan(dict(row, characters=ids), characters)
+            except ValueError as error:
+                refused[index] = str(error)
+                continue
         rows[index] = {'index': index, 'function': row['function'], 'location': location, 'shot_size': row['shot_size'],
                        'camera_angle': row['camera_angle'], 'people_count': count, 'characters': ids, 'blocking': blocking,
                        **{key: _text(row.get(key), 400) for key in ('gaze', 'key_object', 'light', 'reason')},
-                       'exception_reason': _exception(row)}
+                       'exception_reason': _exception(row), **extra}
     return rows, refused
 
 
@@ -273,7 +287,20 @@ def _bible(job):
 
 
 def _compact_visual(row):
-    return {k: row[k] for k in ('index', 'function', 'location', 'shot_size', 'camera_angle', 'people_count', 'characters')}
+    return {k: row[k] for k in ('index', 'function', 'location', 'shot_size', 'camera_angle', 'people_count', 'characters',
+                                'gaze', 'blocking', 'attention_targets', 'attention_intents') if k in row}
+
+
+def picture_plan_context(job, items, director):
+    """Pure identity of the source material used for a saved visual plan."""
+    from .scene_review import moment
+    kind, title = kind_and_title(job)
+    characters, style = _bible(job)
+    scenes = [{'index': i, 'seconds': round(float(u.get('duration') or 0), 1), 'narration': _text(u.get('narration'), 1200),
+               'written_scene': moment(u.get('visual_prompt'))[:1200], 'character_ids': list(u.get('character_ids') or [])}
+              for i, u in enumerate(items)]
+    key = _sha([POLICY, director.manifest(), kind, title, style, characters, scenes])
+    return kind, title, characters, style, scenes, key
 
 
 def direct_pictures(pipeline, job, items, check, log):
@@ -287,12 +314,9 @@ def direct_pictures(pipeline, job, items, check, log):
     director = skill_loader.for_job(job, 'image-director')
     if not director.has('requests/visual-plan.md'):
         return None
-    kind, title = kind_and_title(job)
-    characters, style = _bible(job)
-    scenes = [{'index': i, 'seconds': round(float(u.get('duration') or 0), 1), 'narration': _text(u.get('narration'), 1200),
-               'written_scene': moment(u.get('visual_prompt'))[:1200], 'character_ids': list(u.get('character_ids') or [])}
-              for i, u in enumerate(items)]
-    key = _sha([POLICY, director.manifest(), kind, title, style, characters, scenes])
+    from .attention import enabled
+    require_attention = enabled(director)
+    kind, title, characters, style, scenes, key = picture_plan_context(job, items, director)
     path = Path(job['output']) / PLAN_FILE
     saved = _read(path)
     if saved.get('key') != key:
@@ -310,13 +334,15 @@ def direct_pictures(pipeline, job, items, check, log):
         if not saved.get('plan'):
             log(f'ChatGPT đang lập kế hoạch hình ảnh cho cả {len(scenes)} cảnh…')
             ids = [c['character_id'] for c in characters]
-            rows, left = _plan(ask, scenes, lambda raw, wanted: clean_visual(raw, wanted, ids), check_visual, _compact_visual, check, log)
+            rows, left = _plan(ask, scenes, lambda raw, wanted: clean_visual(raw, wanted, ids, require_attention), check_visual, _compact_visual, check, log)
             saved.update(plan=rows, flags_left=[list(f) for f in left], texts={})
             _write(path, saved)
             _report(rows, left, 'shot_size', 'Kế hoạch hình ảnh (cỡ cảnh)', log)
     except Cancelled:
         raise
     except Exception as error:
+        if _passing(error):
+            raise
         reason = f'{type(error).__name__}: {str(error)[:160]}'
         log(f'Chưa lập được kế hoạch hình ảnh ({reason}); ảnh vẽ theo lời cảnh của kịch bản như trước.')
         saved['fallback'] = reason
@@ -421,8 +447,10 @@ def direct_motion(pipeline, job, scenes, texts, folder, wide, check, log):
     (motion/action-prompts.json), so a corrected video asks again only for the scenes whose picture changed."""
     from PIL import Image
     from .motion_clips import FPS, TALL, WIDE, first_frame, frames_for
-    from .scene_review import moment, shows_beside
+    from .scene_review import moment, shows_beside, attention_beside
+    from . import attention
     director = skill_loader.for_job(job, 'motion-director')
+    use_attention = attention.enabled(director)
     kind, title = kind_and_title(job)
     folder = Path(folder)
     items = []
@@ -432,11 +460,15 @@ def direct_motion(pipeline, job, scenes, texts, folder, wide, check, log):
             drawn = _read(Path(scene['path']).with_suffix('.checkpoint.json')).get('prompt')
             seen = moment(drawn or picture_text)
         picture = picture_plan_beside(scene['path'], index)
+        fields = ('function', 'location', 'shot_size', 'camera_angle', 'people_count', 'key_object')
+        if use_attention:
+            fields += ('characters', 'blocking', 'gaze', 'attention_targets', 'attention_intents')
         items.append({'index': index, 'seconds': round(min(float(scene['duration']), frames_for(scene['duration']) / FPS), 1),
                       'narration': narration[:1200], 'shows': seen[:1200],
-                      'picture_plan': {k: picture[k] for k in ('function', 'location', 'shot_size', 'camera_angle', 'people_count', 'key_object') if k in picture}})
+                      'picture_plan': {k: picture[k] for k in fields if k in picture},
+                      **({'attention_review': attention_beside(scene['path'], picture, narration)} if use_attention else {})})
     plan_path = folder / MOTION_FILE
-    plan_key = _sha([POLICY, director.manifest(), kind, title, [it['narration'] for it in items]])
+    plan_key = _sha([POLICY, director.manifest(), kind, title, items if use_attention else [it['narration'] for it in items]])
     saved = _read(plan_path)
     if saved.get('key') != plan_key:
         saved = {'policy': POLICY, 'key': plan_key, 'skill': f'{director.name}@{director.version}'}
@@ -454,6 +486,8 @@ def direct_motion(pipeline, job, scenes, texts, folder, wide, check, log):
         except Cancelled:
             raise
         except Exception as error:
+            if _passing(error):
+                raise
             reason = f'{type(error).__name__}: {str(error)[:160]}'
             log(f'Chưa lập được kế hoạch chuyển động ({reason}); lời nhắc H3 viết không theo kế hoạch, vẫn xem ảnh thật.')
             saved['fallback'] = reason
@@ -488,7 +522,8 @@ def direct_motion(pipeline, job, scenes, texts, folder, wide, check, log):
             data = [{'picture': n + 1, 'index': i, 'seconds': items[i]['seconds'], 'narration': items[i]['narration'],
                      'previous_narration': items[i - 1]['narration'][:400] if i else '',
                      'next_narration': items[i + 1]['narration'][:400] if i + 1 < len(items) else '',
-                     'shows': items[i]['shows'], 'motion_plan': {k: v for k, v in plan.get(i, {}).items() if k != 'index'}}
+                     'shows': items[i]['shows'], 'motion_plan': {k: v for k, v in plan.get(i, {}).items() if k != 'index'},
+                     **({'picture_plan': items[i]['picture_plan'], 'attention_review': items[i]['attention_review']} if use_attention else {})}
                     for n, i in enumerate(batch)]
             files = []
             try:

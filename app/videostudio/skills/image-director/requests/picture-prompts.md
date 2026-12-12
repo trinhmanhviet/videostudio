@@ -1,5 +1,6 @@
 @include SKILL.md
 @include shared/landscape-frame.md
+@include shared/attention-control.md
 @include references/physical-interaction.md
 @include references/character-continuity.md
 
@@ -12,7 +13,9 @@ Character bible for context, added by code: <<characters>>
 Approved plan, including one neighbouring row on either side: <<plan>>
 Scenes requiring prompts: <<scenes>>
 
-Return only the requested scene indices in input order. Neighbouring plan rows provide continuity, not additional output entries. Follow each approved plan's shot_size, camera_angle, function, location, headcount, characters, blocking, key_object and light. Do not re-plan or replace the narrated moment with a generic illustration.
+Return only the requested scene indices in input order. Neighbouring plan rows provide continuity, not additional output entries. Follow each approved plan's shot_size, camera_angle, function, location, headcount, characters, blocking, gaze, attention_targets, attention_intents, key_object and light. Do not re-plan or replace the narrated moment with a generic illustration.
+
+Express each actor's attention as positive physical staging, using target positions and torso/head direction plus eyes when visible. For task_attention, an over-the-shoulder or profile view can show a worker facing the screen without showing the eyes. For direct_gaze, keep the intended eye direction visible. For contextual or intentional_away, stage the specific permitted target and narrated reason; intentional_away must avoid its named target. Keep camera-looking out of ordinary work and conversation staging. Choose compatible face and screen visibility rather than competing frontal views. Write natural scene descriptions, not attention IDs or enum tokens.
 
 IMPORTANT: Begin scene_text with NATURAL ENGLISH shot wording, never JSON vocabulary tokens or underscores. Examples: "Wide shot, eye level:", "Medium shot, low angle:", "Close-up, over-the-shoulder:", "Extreme close-up, profile view:". Convert plan tokens into ordinary photographic language: extreme_wide = extreme wide shot; wide = wide shot; full = full-body shot; medium = medium shot; medium_close = medium close-up; close = close-up; extreme_close = extreme close-up; insert = insert shot. For camera angles use eye level, low angle, high angle, overhead, over-the-shoulder, profile view or point-of-view.
 

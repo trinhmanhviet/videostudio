@@ -75,7 +75,36 @@ class JobDetails:
             raise ValueError('File is outside the owned output directory')
         return resolved
 
-    def _image(self, job, root, index, scenes):
+    @staticmethod
+    def _planned_prompts(job, root):
+        """Read an existing, verified skill snapshot and plan; never create/repair either."""
+        from . import sequence_plan, skill_loader
+        from .scene_review import with_scene
+        try:
+            path = JobDetails._owned(root / sequence_plan.PLAN_FILE, root)
+        except ValueError:
+            return {}
+        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            return {}
+        try:
+            saved = json.loads(path.read_text(encoding='utf8'))
+            copies = skill_loader._copies(root / skill_loader.SNAPSHOT_FOLDER, 'image-director')
+            director = skill_loader._load_copy(JobDetails._owned(copies[0], root)) if len(copies) == 1 else None
+            if director is None or saved.get('policy') != sequence_plan.POLICY or saved.get('fallback'):
+                return {}
+            speech = job.get('checkpoints', {}).get('speech', {})
+            items = speech.get('scenes') or speech.get('utterances') or []
+            if len(items) != len(JobDetails._scenes(job)):
+                return {}
+            *_, key = sequence_plan.picture_plan_context(job, items, director)
+            if saved.get('key') != key:
+                return {}
+            return {i: with_scene(u['visual_prompt'], text) for i, u in enumerate(items)
+                    if isinstance(text := (saved.get('texts') or {}).get(str(i)), str) and text.strip()}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return {}
+
+    def _image(self, job, root, index, scenes, planned=None):
         if type(index) is not int or not 0 <= index < len(scenes): raise ValueError('Scene not found')
         scene = scenes[index]
         images = job.get('checkpoints', {}).get('images')
@@ -94,7 +123,10 @@ class JobDetails:
             receipt = self._owned(path.with_suffix('.checkpoint.json'), root)
             if not receipt.is_file() or receipt.stat().st_size > 1024 * 1024: raise ValueError('Image receipt missing')
             saved = json.loads(receipt.read_text(encoding='utf-8'))
-            if saved.get('prompt') != scene['visual_prompt']: raise ValueError('Image receipt belongs to another prompt')
+            if saved.get('prompt') != scene['visual_prompt']:
+                planned = self._planned_prompts(job, root) if planned is None else planned
+                if saved.get('provider', 'comfy') != 'comfy' or index not in planned or saved.get('prompt') != planned[index]:
+                    raise ValueError('Image receipt belongs to another prompt')
             # Mixed Flow fallback images remain visible with their actual provider.
             provider = saved.get('provider', 'comfy')
             sha = saved.get('sha256')
@@ -147,11 +179,12 @@ class JobDetails:
         job, root = self._job(jid)
         meme = job['request'].get('workflow_mode') == 'meme'
         scenes = [] if meme else self._scenes(job)
+        planned = self._planned_prompts(job, root) if 'images' not in job.get('checkpoints', {}) else {}
         prefix = '/api/jobs/' + quote(jid, safe='') + '/details'
         for scene in scenes:
             scene.update(image_url=None, image_provider=None, image_status='missing')
             try:
-                _, _, provider = self._image(job, root, scene['index'], scenes)
+                _, _, provider = self._image(job, root, scene['index'], scenes, planned=planned)
                 scene.update(image_url=f'{prefix}/images/{scene["index"]}', image_provider=provider, image_status='ready')
             except (ValueError, OSError, KeyError, TypeError, Image.DecompressionBombError, Image.DecompressionBombWarning):
                 pass

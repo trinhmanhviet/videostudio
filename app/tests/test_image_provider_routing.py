@@ -138,6 +138,8 @@ class InitialImageProviderRoutingTests(unittest.TestCase):
         self.assertEqual(self.pipeline.comfy_asset.call_count,3)
 
     def test_chatgpt_checks_comfy_pictures_and_a_wrong_one_is_drawn_again(self):
+        from director_fixtures import pin_skills
+        pin_skills(self.output)
         from videostudio import scene_review
         kinds=[]
         def comfy(job,kind,graph,path,check):

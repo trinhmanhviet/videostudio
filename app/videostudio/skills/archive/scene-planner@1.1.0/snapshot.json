@@ -1,0 +1,12 @@
+{
+ "name": "scene-planner",
+ "version": "1.1.0",
+ "files": {
+  "SKILL.md": "d40f4f196b901259c597c64c25ce53954b9465e3e7060cd1ac47deadfc5d7e44",
+  "references/distinct-characters.md": "ab913d002dc385da0e92bed3c1de98629856e493040d1e8340d609a9c45a5c49",
+  "references/shot-variety.md": "50110a121689133c7033402d771b49d3ce9f736450176adc42f28466f6088b00",
+  "shared/landscape-frame.md": "8a8324b4c83e4edd2b48e6e93fdf240415668da969a52ea82732a8317cc17a4f"
+ },
+ "description": "Rules for the script step that splits the narration into scenes and writes each scene's picture text.",
+ "copied": 1796839172.9904914
+}

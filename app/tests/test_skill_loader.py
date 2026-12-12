@@ -66,9 +66,9 @@ class SameTextsAsBefore(unittest.TestCase):
                                'Return {"scenes":[]} for [{"note":"<<title>>"}]; keep <<unknown>>.')
 
     def test_the_three_roles_and_their_versions(self):
-        # Raised to 1.1.0 on 2026-12-08 (phase 2: plans of the whole video, Video QA); 1.0.0 lives on in skills/archive/.
+        # Raised to 1.2.0 on 2026-12-10 (shared attention rules); 1.0.0 lives on in skills/archive/.
         self.assertEqual({name: skill_loader.repo(name).version for name in skill_loader.names()},
-                         {'scene-planner': '1.1.0', 'image-director': '1.1.0', 'motion-director': '1.1.0'})
+                         {'scene-planner': '1.2.0', 'image-director': '1.2.0', 'motion-director': '1.2.0'})
         self.assertEqual({name: skill_loader.archived(name).version for name in skill_loader.names()},
                          {'scene-planner': '1.0.0', 'image-director': '1.0.0', 'motion-director': '1.0.0'})
 
@@ -111,28 +111,28 @@ class VideoCopies(unittest.TestCase):
     def test_the_first_use_copies_every_skill_into_the_video(self):
         skill = skill_loader.for_job(self.job, 'scene-planner', self.root)
         folders = sorted(p.name for p in (self.out / 'director-skills').iterdir())
-        self.assertEqual(folders, ['image-director@1.1.0', 'motion-director@1.1.0', 'scene-planner@1.1.0'])
-        self.assertEqual(skill.text('references/shot-variety.md') + ' ', SHOT_VARIETY)
-        saved = json.loads((self.out / 'director-skills' / 'scene-planner@1.1.0' / 'snapshot.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['version'], '1.1.0')
+        self.assertEqual(folders, ['image-director@1.2.0', 'motion-director@1.2.0', 'scene-planner@1.2.0'])
+        self.assertEqual(skill.text('shared/attention-control.md') + ' ' + skill.text('references/shot-variety.md') + ' ', SHOT_VARIETY)
+        saved = json.loads((self.out / 'director-skills' / 'scene-planner@1.2.0' / 'snapshot.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['version'], '1.2.0')
         self.assertIn('shared/landscape-frame.md', saved['files'])
 
     def test_a_video_under_way_keeps_its_text_when_the_repository_changes(self):
         before = skill_loader.for_job(self.job, self.request, self.root).text(self.path)
-        self.edit_repo('A newer request {kind} {title} {scenes}', version='1.2.0')
+        self.edit_repo('A newer request {kind} {title} {scenes}', version='1.3.0')
         self.assertEqual(skill_loader.for_job(self.job, self.request, self.root).text(self.path), before)
         other = {'id': 'job-2', 'output': str(Path(self.tmp.name))}          # a video started afterwards
         self.assertEqual(skill_loader.for_job(other, self.request, self.root).text(self.path), 'A newer request {kind} {title} {scenes}')
 
     def test_a_changed_copy_is_replaced_and_noted(self):
         skill_loader.for_job(self.job, self.request, self.root)
-        copy = self.out / 'director-skills' / 'motion-director@1.1.0' / self.path
+        copy = self.out / 'director-skills' / 'motion-director@1.2.0' / self.path
         copy.write_text('tampered', encoding='utf-8')
         skill = skill_loader.for_job(self.job, self.request, self.root)
         self.assertEqual(skill.text(self.path), motion_clips.ACTION_REQUEST)
-        saved = json.loads((self.out / 'director-skills' / 'motion-director@1.1.0' / 'snapshot.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.out / 'director-skills' / 'motion-director@1.2.0' / 'snapshot.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['replaced'], 'copy changed or missing')
-        self.assertTrue(any(p.name.startswith('.motion-director@1.1.0.replaced-') for p in (self.out / 'director-skills').iterdir()))
+        self.assertTrue(any(p.name.startswith('.motion-director@1.2.0.replaced-') for p in (self.out / 'director-skills').iterdir()))
 
     def test_no_video_folder_means_the_repository_text(self):
         self.assertEqual(skill_loader.for_job(None, self.request, self.root).source, 'repo')
@@ -141,7 +141,7 @@ class VideoCopies(unittest.TestCase):
 
     def test_a_video_made_from_another_uses_the_parents_copy(self):
         skill_loader.for_job(self.job, self.request, self.root)
-        self.edit_repo('A newer request', version='1.2.0')
+        self.edit_repo('A newer request', version='1.3.0')
         child = Path(self.tmp.name) / 'child'
         child.mkdir()
         skill_loader.inherit(self.out, child)

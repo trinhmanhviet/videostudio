@@ -1,5 +1,6 @@
 @include SKILL.md
 @include shared/motion-vocabulary.md
+@include shared/attention-control.md
 @include references/camera-and-action.md
 @include references/minimax-h3.md
 
@@ -11,6 +12,8 @@ Current part: <<part>>
 Earlier approved motion plan: <<earlier_plan>>
 Corrections requested: <<corrections>>
 Scenes to plan: <<scenes>>
+
+Read each picture_plan's attention_targets and attention_intents alongside actual observed_attention, shows and the supplied QA status. An expected target is not proof of the source picture. Preserve attention when the observations support approval. If attention is failed, uncertain or incomplete, describe the actual head/body orientation honestly in action and end_frame and choose movement that can start there. Do not plan a head turn to repair the source picture; H3 is not a second image redraw. Missing observations are unknown, not aligned. A meaningful hand or object action can preserve the existing head orientation.
 
 For every requested scene, choose exactly one primary camera_move and one subject_motion from the defined vocabulary. The camera move must have a specific narrative purpose stated in move_reason. For static, explain why keeping the viewpoint fixed helps the action. Choose subject_motion based on what visibly changes most, not what the camera does.
 

@@ -27,7 +27,7 @@ class ComfySingleFrameTests(unittest.TestCase):
     def test_rewrite_is_idempotent_and_keeps_plain_prompts(self):
         once = single_frame_prompt(PROMPT)
         self.assertEqual(single_frame_prompt(once), once)
-        self.assertEqual(single_frame_prompt('a cat on a sofa'), 'a cat on a sofa | No blood, open wounds or exposed human remains. | ' + SINGLE_FRAME)
+        self.assertEqual(single_frame_prompt('a cat on a sofa'), 'a cat on a sofa | No graphic gore, exposed organs or detailed open wounds. Keep any story-required blood restrained and non-graphic; do not invent injuries. | ' + SINGLE_FRAME)
 
     def test_graph_always_carries_anti_collage_negative(self):
         graph = image_graph(PROMPT, 1, 'x', negative_prompt='blur, watermark')

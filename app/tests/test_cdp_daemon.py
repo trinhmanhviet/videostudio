@@ -1,3 +1,4 @@
+from videostudio import cdp_daemon
 import tempfile
 import unittest
 from pathlib import Path
@@ -173,7 +174,8 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
         import json
         await self.setup_page();self.bridge.connect=AsyncMock()
         r=self.bridge.journal.prepare('job','prompt');identifier=r['id'];order=[]
-        async def verified_high(session):
+        async def verified_high(session, control_wait=None):
+            self.assertEqual(control_wait,1.0)
             self.assertEqual(self.bridge.journal.get(identifier)['state'],'prepared');order.append('high')
         self.bridge.ensure_high_effort=AsyncMock(side_effect=verified_high)
         async def record_input(method,*args,**kwargs):
@@ -181,13 +183,13 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             return {}
         self.bridge.cdp.command=AsyncMock(side_effect=record_input)
         marker='[VideoStudio request '+identifier+']'
-        wrapped=(marker+'\n'+'prompt'+'\nReturn exactly one JSON object with this envelope: '+json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False))
+        wrapped=(marker+'\n'+'prompt'+'\nReturn exactly one JSON object with this envelope: '+json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False)+cdp_daemon.REPLY_AS_TEXT)
         state=self.page_state('chat',wrapped.replace('\n','\n\n'))
         self.bridge.page_ready=AsyncMock(return_value=('own','session',state))
         response={'url':'https://chatgpt.com/c/own','mode':'chat','matched':True,'text':json.dumps({'request_id':identifier,'result':{'ok':True}}),'generating':False}
         self.bridge.evaluate=AsyncMock(side_effect=[{'x':1,'y':2},state,None,response,response])
         self.assertEqual(await self.bridge.ask_chatgpt('job','prompt'),{'ok':True})
-        self.bridge.ensure_high_effort.assert_awaited_once_with('session')
+        self.bridge.ensure_high_effort.assert_awaited_once_with('session',control_wait=1.0)
         self.assertLess(order.index('high'),order.index('mouse'))
         self.assertFalse(any(c.args[0]=='Input.insertText' for c in self.bridge.cdp.command.call_args_list))
     async def test_foreign_prepared_draft_is_never_overwritten(self):
@@ -220,7 +222,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
         from videostudio.cdp_requests import IndeterminateRequest
         await self.setup_page();self.bridge.connect=AsyncMock();self.bridge.ensure_high_effort=AsyncMock()
         r=self.bridge.journal.prepare('job','prompt');identifier=r['id']
-        wrapped=('[VideoStudio request '+identifier+']\n'+'prompt'+'\nReturn exactly one JSON object with this envelope: '+json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False))
+        wrapped=('[VideoStudio request '+identifier+']\n'+'prompt'+'\nReturn exactly one JSON object with this envelope: '+json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False)+cdp_daemon.REPLY_AS_TEXT)
         state=self.page_state('chat',wrapped)
         response={'mode':'chat','matched':True,'text':json.dumps({'request_id':identifier,'result':{'ok':True}}),'generating':False}
         self.bridge.page_ready=AsyncMock(return_value=('own','session',state))
@@ -237,7 +239,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
         import json
         await self.setup_page();self.bridge.connect=AsyncMock();self.bridge.ensure_high_effort=AsyncMock()
         record=self.bridge.journal.prepare('job','prompt');identifier=record['id']
-        wrapped=('[VideoStudio request '+identifier+']\n'+'prompt'+'\nReturn exactly one JSON object with this envelope: '+json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False))
+        wrapped=('[VideoStudio request '+identifier+']\n'+'prompt'+'\nReturn exactly one JSON object with this envelope: '+json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False)+cdp_daemon.REPLY_AS_TEXT)
         state=self.page_state('chat',wrapped)
         self.bridge.page_ready=AsyncMock(return_value=('own','session',state))
         self.bridge.evaluate=AsyncMock(side_effect=[{'x':1,'y':2},state])

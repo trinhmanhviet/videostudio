@@ -4,6 +4,7 @@ GET status is passive. Only explicit browser/start or a scoped job may connect.
 from .paths import DATA_ROOT
 import asyncio
 import contextlib
+import hashlib
 import re
 import json
 import os
@@ -37,6 +38,9 @@ SIDE_LANES = 3
 LANE_IDLE = 20 * 60
 FRESH_CHAT = 'https://chatgpt.com/'
 COMPOSE_WAIT = 180
+# 2026-12-08: ChatGPT built a long JSON answer with a tool and its reply came out empty; it is told to write it out.
+REPLY_AS_TEXT = ('\nWrite this JSON object directly as the text of your reply. '
+                 'Do not run code, use tools, or create files, canvases or widgets for it.')
 EMPTY_WAIT = 30          # a finished turn empty this long is reloaded once, then treated as an empty answer
 EMPTY_RELOAD_PAUSE = 5   # longest wait for another tab to finish typing; then nothing is sent and the caller retries
 # Watchdog after Send (2026-11-16): a request never sits silently. When the page does not change for the time below,
@@ -59,6 +63,15 @@ class AskAgain(RuntimeError):
     """A story/social request whose chat got stuck was put back to 'prepared': asking again sends it in a new chat."""
 
 
+def request_key(prompt_text, files):
+    """What makes a request the same request: its text and, when pictures are attached, their exact content.
+    2026-12-08, Satoshi: a picture review re-asked with the same text but newly drawn pictures got the OLD answer back
+    from the journal ("answered in 0s") and the new pictures were never looked at. Text-only requests keep their key."""
+    if not files:
+        return prompt_text
+    return prompt_text + ''.join('\n[picture ' + hashlib.sha256(Path(f).read_bytes()).hexdigest() + ']' for f in files)
+
+
 def lane_log(message):
     """One line in data/logs/cdp.out.log (the daemon's stdout), so a slow lane shows where it waited."""
     print(time.strftime('%Y-%m-%d %H:%M:%S'), message, flush=True)
@@ -66,6 +79,8 @@ def lane_log(message):
 
 def lane_of(job):
     job = str(job or '')
+    if job.startswith('attention-'):
+        return 'attention'  # independent image observations always start fresh, never see the video chat history
     story = re.match(r'(story-[0-9a-f]+)-', job)
     if story:
         return story.group(1)
@@ -380,14 +395,18 @@ class ChromeChatGPTBridge:
             await self.page_ready('__login__')
             return self.status()
 
-    async def ensure_high_effort(self, session):
+    async def ensure_high_effort(self, session, control_wait=None):
+        control_deadline = time.monotonic() + control_wait if control_wait is not None else None
         expression=r'''(() => {
           const visible=e=>{const r=e?.getBoundingClientRect();return !!r&&r.width>0&&r.height>0};
           const button=[...document.querySelectorAll('button')].find(e=>visible(e)&&e.getAttribute('aria-label')==='Select ChatGPT model');
           const label=button?.innerText||'';
           const thumb=[...document.querySelectorAll('[role="slider"][aria-valuemax]')].find(visible);
-          const track=thumb?.parentElement;
-          const tr=visible(track)?track.getBoundingClientRect():null;
+          // 2026-12-08: the thumb's own parent has no size any more; the nearest drawn ancestor is the track, and the
+          // thumb alone is enough (the effort is stepped with the arrow keys, never by clicking the track).
+          let track=thumb?.parentElement;
+          while(track&&!visible(track))track=track.parentElement;
+          const tr=thumb?(track||thumb).getBoundingClientRect():null;
           const b=button?.getBoundingClientRect();
           const value=thumb?Number(thumb.getAttribute('aria-valuenow')):null;
           const max=thumb?Number(thumb.getAttribute('aria-valuemax')):null;
@@ -396,7 +415,11 @@ class ChromeChatGPTBridge:
             slider:tr?{track:{x:tr.x,y:tr.y+tr.height/2,width:tr.width},value,max}:null});
         })()'''
         async def state():
-            raw=await self.evaluate(session,expression)
+            if control_deadline is not None:
+                left=control_deadline-time.monotonic()
+                if left<=0:raise TimeoutError('High control did not appear within the allowed time')
+                raw=await asyncio.wait_for(self.evaluate(session,expression),timeout=left)
+            else:raw=await self.evaluate(session,expression)
             if isinstance(raw,str):
                 try:return json.loads(raw)
                 except ValueError:pass
@@ -404,8 +427,9 @@ class ChromeChatGPTBridge:
         current=await state()
         # The composer appears before its model control does (fresh or just reloaded tab): wait for the control.
         appear=time.monotonic()+10
+        if control_deadline is not None:appear=min(appear,control_deadline)
         while not current.get('high') and not isinstance(current.get('button'),dict) and time.monotonic()<appear:
-            await asyncio.sleep(.5)
+            await asyncio.sleep(min(.5,max(0,appear-time.monotonic())))
             current=await state()
         if current.get('high'):
             self.reasoning_effort='high';return True
@@ -415,17 +439,18 @@ class ChromeChatGPTBridge:
         for attempt in range(2):
             button=current.get('button')
             if not isinstance(button,dict):
-                await self._close_menu(session)
+                if control_wait is None:await self._close_menu(session)
                 raise RuntimeError('ChatGPT High reasoning control unavailable; no request sent')
             for kind in ('mousePressed','mouseReleased'):
                 await self.cdp.command('Input.dispatchMouseEvent',{'type':kind,'x':button['x'],'y':button['y'],'button':'left','clickCount':1},session=session)
             deadline=time.monotonic()+(3 if attempt==0 else 6)
+            if control_deadline is not None:deadline=min(deadline,control_deadline)
             while time.monotonic()<deadline:
                 current=await state();slider=current.get('slider')
                 if isinstance(slider,dict) and isinstance(slider.get('track'),dict) and slider.get('max',0)>0:break
                 slider=None
-                await asyncio.sleep(.1)
-            if slider or attempt:break
+                await asyncio.sleep(min(.1,max(0,deadline-time.monotonic())))
+            if slider or attempt or control_deadline is not None and time.monotonic()>=control_deadline:break
             await self._close_menu(session)
             try:await self.cdp.command('Page.bringToFront',{},session=session)
             except Exception:pass
@@ -434,10 +459,13 @@ class ChromeChatGPTBridge:
             if current.get('high'):
                 self.reasoning_effort='high';return True
         if not isinstance(slider,dict):
-            await self._close_menu(session)
+            if control_wait is None:await self._close_menu(session)
             raise RuntimeError('ChatGPT reasoning slider unavailable; no request sent')
+        control_deadline=None  # a visible control was found; finish setting it rather than cancelling halfway
         # The slider ignores a click on its track (2026-11); step it with the arrow keys it announces.
-        await self.evaluate(session,"document.querySelector('[role=\"slider\"][aria-valuemax]')?.focus()")
+        # The arrow keys belong to the menu item holding the slider ("Power", 2026-12-08); the thumb itself is
+        # aria-hidden with tabindex -1, so focusing it would take the keys away from the item.
+        await self.evaluate(session,"(t=>(t?.closest('[role=\"menuitem\"]')||t)?.focus())(document.querySelector('[role=\"slider\"][aria-valuemax]'))")
         steps=max(1,int(slider.get('max') or 0)-int(slider.get('value') or 0))
         for _ in range(steps):
             for kind in ('keyDown','keyUp'):
@@ -483,9 +511,17 @@ class ChromeChatGPTBridge:
         """Type the prompt into this job's tab and press Send (under compose_lock: one tab at a time)."""
         self.note(job, 'typing')  # opening a new chat, then typing
         target, session, state = await self.page_ready(job, marker, fresh=lane_of(job) != 'video')
+        legacy_wrapped = (marker+'\n'+prompt_text+'\nReturn exactly one JSON object with this envelope: '
+                   +json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False)
+                   +REPLY_AS_TEXT)
         wrapped = (marker+'\n'+prompt_text+'\nReturn exactly one JSON object with this envelope: '
-                   +json.dumps({'request_id':identifier,'result':{'your_response':'replace with the requested JSON object'}},ensure_ascii=False))
+                   +json.dumps({'request_id':identifier,'result':{}},ensure_ascii=False)
+                   +'\nThe result must be an object: put the requested keys and values directly inside result. '
+                   'Replace the empty result with the requested data. Never encode the requested object as a JSON string '
+                   'and do not add a your_response wrapper.'+REPLY_AS_TEXT)
         draft = state.get('draft','').strip()
+        if draft and ' '.join(draft.split()) == ' '.join(legacy_wrapped.split()):
+            wrapped = legacy_wrapped  # a prepared old request is resumed verbatim, never retyped or silently replaced
         if state.get('generating'):
             raise RuntimeError('Owned tab has active generation; no overwrite or send')
         if draft and ' '.join(draft.split()) != ' '.join(wrapped.split()) and self.stale_own_draft(draft, lane_of(job)):
@@ -493,7 +529,14 @@ class ChromeChatGPTBridge:
             draft = (await self.evaluate(session, snapshot_expression(marker)) or {}).get('draft','').strip()
         if draft and ' '.join(draft.split()) != ' '.join(wrapped.split()):
             raise RuntimeError('Owned tab has a different draft; no overwrite or send')
-        await self.ensure_high_effort(session)
+        # Owner 2026-12-10: look for the effort control for one second only. Missing High never blocks Chat Send.
+        try:
+            await self.ensure_high_effort(session,control_wait=1.0)
+        except RequestCancelled:
+            raise
+        except (RuntimeError,TimeoutError,CDPError):
+            self.reasoning_effort=None
+            await self._close_menu(session)
         if files and not draft:
             await self.images._attach(session, files)
         if not draft:
@@ -546,7 +589,7 @@ class ChromeChatGPTBridge:
     async def _ask_in_lane(self, job, prompt_text, timeout_seconds, files, started=None):
         started = time.time() if started is None else started
         lane = lane_of(job)
-        record = self.journal.prepare(job, prompt_text)
+        record = self.journal.prepare(job, request_key(prompt_text, files))
         if record['state'] == 'completed':
             return record['response']
         identifier = record['id']
@@ -633,8 +676,7 @@ class ChromeChatGPTBridge:
                 if unread:
                     raise IndeterminateRequest('Finished answer is not a readable reply; video requests are never resent automatically')
             # ChatGPT sometimes finishes a turn with NO answer at all. After 30 s of a finished, empty turn the page is
-            # reloaded once (the answer may just not have been drawn); still empty, a story chapter or a Facebook
-            # analysis is asked again in a new chat (harmless), while a video request is never resent automatically.
+            # reloaded once (the answer may just not have been drawn); still empty, the request is asked again in a new chat.
             if state and state.get('matched') and not state.get('generating') and not (state.get('text') or '').strip():
                 empty_since = empty_since or time.monotonic()
                 if time.monotonic() - empty_since > EMPTY_WAIT:
@@ -644,8 +686,9 @@ class ChromeChatGPTBridge:
                         reloaded, empty_since = True, None
                         await asyncio.sleep(EMPTY_RELOAD_PAUSE)
                         continue
-                    if lane_of(job) == 'video':
-                        raise IndeterminateRequest('ChatGPT finished with an empty answer; video requests are never resent automatically')
+                    # 2026-12-08 (owner: "Thấy sửa được cứ tự sửa"): a video request whose long chat stopped answering
+                    # (Satoshi: nothing at all under our message) is asked again in a new chat too; an empty answer
+                    # has nothing to read twice. A finished answer that is NOT empty is still never resent.
                     self.journal.forget_empty(identifier, job)
                     raise AskAgain('ChatGPT finished with an empty answer; nothing to read, it will be asked again in a new chat')
             else:

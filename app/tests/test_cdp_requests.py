@@ -40,4 +40,24 @@ class RequestJournalTests(unittest.TestCase):
         self.assertEqual(sum(results),1)
         self.assertEqual(RequestJournal(self.path).get(row['id'])['state'],'sending')
 
+
+class RequestKeyTests(unittest.TestCase):
+    def test_new_pictures_with_the_same_text_are_a_new_request(self):
+        # 2026-12-08, Satoshi: redrawn pictures were "reviewed" with the old answer, never looked at.
+        import tempfile
+        from pathlib import Path
+        from videostudio.cdp_daemon import request_key
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / 'a.jpg', Path(tmp) / 'b.jpg'
+            old.write_bytes(b'first drawing')
+            new.write_bytes(b'second drawing')
+            journal = RequestJournal(Path(tmp) / 'r.sqlite3')
+            first = journal.prepare('job', request_key('review these', [old]))
+            journal.claim_send(first['id'])
+            journal.complete(first['id'], {'ok': False})
+            self.assertEqual(journal.prepare('job', request_key('review these', [old]))['state'], 'completed')
+            self.assertEqual(journal.prepare('job', request_key('review these', [new]))['state'], 'prepared')
+        self.assertEqual(request_key('text only', []), 'text only')   # requests without pictures keep their key
+
+
 if __name__=='__main__':unittest.main()

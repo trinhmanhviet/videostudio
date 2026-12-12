@@ -199,12 +199,15 @@ class LaneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.journal.get(record['id'])['state'], 'prepared')   # the retry sends it again
         self.assertIsNone(self.bridge.journal.conversation('story-ab-chapter-077-0'))   # ...in a new chat
 
-    async def test_an_empty_video_answer_is_never_resent(self):
-        from videostudio.cdp_requests import IndeterminateRequest
-        record = await self.empty_answer('3f2a6c1e-0000-4000-8000-000000000000')
-        with self.assertRaises(IndeterminateRequest):
-            await self.bridge.ask_chatgpt('3f2a6c1e-0000-4000-8000-000000000000', 'prompt', timeout_seconds=600)
-        self.assertEqual(self.bridge.journal.get(record['id'])['state'], 'sending')
+    async def test_an_empty_video_answer_is_asked_again_in_a_new_chat(self):
+        # 2026-12-08, Satoshi: the video's long chat stopped answering; nothing to read means nothing sent twice.
+        job = '3f2a6c1e-0000-4000-8000-000000000000'
+        record = await self.empty_answer(job)
+        with self.assertRaisesRegex(RuntimeError, 'asked again'):
+            await self.bridge.ask_chatgpt(job, 'prompt', timeout_seconds=600)
+        self.assertEqual(sum(c.args[0] == 'Page.reload' for c in self.bridge.cdp.command.call_args_list), 1)
+        self.assertEqual(self.bridge.journal.get(record['id'])['state'], 'prepared')
+        self.assertIsNone(self.bridge.journal.conversation(job))
 
     async def stuck_answer(self, job, page, **waits):
         """A sent request whose page keeps showing `page` (a snapshot) without ever moving."""

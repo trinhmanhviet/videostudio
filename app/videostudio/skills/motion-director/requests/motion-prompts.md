@@ -1,4 +1,5 @@
 @include SKILL.md
+@include shared/attention-control.md
 @include references/minimax-h3.md
 @include references/camera-and-action.md
 
@@ -10,6 +11,8 @@ Attached picture count: <<count>>
 Scenes: <<scenes>>
 
 For every scene, inspect the corresponding attachment first. Its visible contents override both shows and motion_plan when they disagree. Narration sets the factual boundaries; previous_narration and next_narration provide continuity, not permission to animate extra events. Treat motion_plan={} as fallback mode: choose one meaningful, safe action and a justified camera behaviour yourself, avoiding repetitive defaults across this batch. Otherwise follow the approved camera_move, action and end_frame as far as the actual picture physically permits. Never force an impossible planned action onto a different starting picture.
+
+Use the supplied attention plan, observed_attention and computed QA status with the attachment. Keep approved attention stable through the action. If the source has an unresolved attention defect, the opening sentence must describe its real orientation and gaze rather than claim the intended target was achieved. Maintain the real starting pose and choose a feasible action; do not use H3 to fix camera-looking or invent a corrective head rotation. Unknown eyes remain unknown; head/body orientation may establish task_attention without a frontal face. Follow only narration-supported contextual or intentional_away alternatives. Do not put QA labels or target IDs into the H3 prompt.
 
 Write 60-140 English words per prompt. BEGIN with one concise sentence identifying the actual visible subject, starting position, important objects and setting. Immediately describe ONE main physical action using an active verb, direction and plausible consequence. At most two closely connected action beats may complete that single action. Make movement visible and purposeful within the available clip duration, not merely breathing, blinking, hair flutter or camera drift. For people-free shots, use existing environmental or object movement, or a motivated subtle camera move if the scene is inherently still.
 

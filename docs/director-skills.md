@@ -5,7 +5,7 @@ không đổi một chữ nào ChatGPT nhận được.
 
 ## Ba vai
 
-| Skill | Dùng ở | Nội dung (phiên bản 1.0.0; 1.1.0 xem giai đoạn 2) |
+| Skill | Dùng ở | Nội dung (1.0.0; 1.1.0 và 1.2.0 xem các giai đoạn dưới) |
 | --- | --- | --- |
 | `scene-planner` | bước kịch bản (`providers.py`) | ảnh khung ngang, mỗi người một vẻ ngoài khác nhau, đa dạng góc máy và logic vật lý |
 | `image-director` | duyệt ảnh sau Comfy (`scene_review.py`) | yêu cầu ChatGPT xem 4 ảnh một lượt, nói ảnh thể hiện gì và viết lại mô tả cho ảnh sai |
@@ -16,6 +16,7 @@ Các file nằm trong `app/videostudio/skills/`:
 ```
 skills/
   shared/landscape-frame.md            dùng chung, skill nào cần thì ghi "shared:" trong SKILL.md
+  shared/attention-control.md          hợp đồng attention và dấu hiệu hỗ trợ từ 1.2.0
   scene-planner/SKILL.md               tên, phiên bản, mô tả + ghi chú cho người sửa
   scene-planner/references/*.md        đoạn chèn vào một yêu cầu lớn hơn
   image-director/requests/*.md         nguyên một yêu cầu
@@ -42,7 +43,8 @@ Mỗi yêu cầu vẫn gửi trong một cuộc chat ChatGPT mới (cdp_daemon),
 
 1. Sửa file trong `skills/<tên>/`.
 2. Tăng `version` trong `SKILL.md` của skill đó (ví dụ 1.0.0 → 1.1.0).
-3. `app/tests/test_skill_loader.py` có dấu vân tay của các văn bản 1.0.0; test sẽ báo khác, cập nhật dấu vân tay mới.
+3. Chạy `app/tests/test_skill_loader.py`, cập nhật giả định phiên bản hiện hành nếu cần. Dấu vân tay 1.0.0 kiểm tra
+   bản lưu trữ bất biến: không sửa dấu vân tay hay `skills/archive/` khi nâng skill hiện hành.
 4. Chỉ video bắt đầu sau đó dùng văn bản mới.
 
 ## Giai đoạn 2 (phiên bản 1.1.0, làm ngày 2026-12-08)
@@ -93,7 +95,60 @@ và **ghi luôn lựa chọn đó**, để video chạy tiếp không vẽ lại
    Clip đã làm lại (kể cả do chủ kênh) không bị làm lại thêm. Lỗi nhỏ chỉ ghi lại. Kết luận lưu ở `*.qa.json`.
 4. Tắt bằng `"video_review": false` trong yêu cầu video.
 
-## Giai đoạn 3 (chưa làm)
+## Giai đoạn 3: attention (phiên bản 1.2.0, ngày 2026-12-10)
 
-Pilot vài cảnh Satoshi / D.B. Cooper so 1.0.0 với 1.1.0 (tỉ lệ push-in, hành động có nghĩa, đồ vật tự mọc ra, mặt ổn
-định, lỗi nặng và kết quả làm lại). Chỉ chạy GPU khi chủ kênh đồng ý.
+Cả ba skill cùng lên 1.2.0 và khai báo `attention-control` trong front matter `shared`. Hợp đồng tích hợp bật theo
+sự hiện diện của **`shared/attention-control.md` trong skill của video**, không suy đoán chỉ từ số phiên bản. Snapshot
+1.1.0 hợp lệ vẫn dùng file cũ và không bị buộc có schema attention hay lượt recheck mới; 1.0.0 trong archive giữ nguyên.
+Snapshot bị hỏng vẫn theo cơ chế thay bản hiện có của loader. Chỉ video mới dùng bộ 1.2.0 trong repo.
+
+**Lập ảnh và staging:**
+
+- Giữ `gaze`; thêm `attention_targets=[{id,type,description,position}]` với `type` là person / screen / object /
+  environment. ID ổn định trong cảnh; người xuất hiện lại dùng Character Bible ID, extra được nhận diện rõ có thể
+  dùng `extra_<n>`. `camera` là đích quan sát dựng sẵn, không thêm vào catalog và không chọn ngầm làm mặc định.
+- `attention_intents=[{character_id,target_id,mode,reason,allowed_target_ids:[]}]` có đúng một hàng cho mỗi nhân vật
+  nhìn thấy được liệt kê. Không bỏ nhân vật hoặc để intent rỗng để né QA. Cảnh không người có cả hai mảng rỗng.
+- `direct_gaze` cần mắt nhìn rõ; `task_attention` có thể được chứng minh bằng đầu/thân và tương tác, kể cả góc qua
+  vai hoặc nghiêng không thấy mắt. `contextual` và `intentional_away` cần lý do cụ thể từ lời kể, ít nhất 20 ký tự, và các đích thay thế
+  được phép. Với `intentional_away`, `target_id` là đích tránh nhìn, `allowed_target_ids` là các đích thay thế.
+- Chuyển intent thành vị trí người–đích, hướng thân/đầu/mắt rõ ràng. Làm việc với máy tính thường dùng góc qua vai
+  hoặc nghiêng để người hướng về màn hình, tránh yêu cầu đồng thời chính diện cả mặt và mặt màn hình. Hội thoại
+  thường hướng về bạn nói; ho, đau, chỉ tay hoặc làm việc khác chỉ là ngoại lệ khi lời kể có căn cứ cụ thể.
+- Quy tắc kịch bản được gửi thực sự nằm ở `scene-planner/references/shot-variety.md`; chỉ sửa role trong SKILL.md
+  không thay đổi yêu cầu kịch bản. Các request phía ảnh và chuyển động include trực tiếp hợp đồng dùng chung.
+
+**Picture QA có giới hạn:**
+
+- Giữ `index`, `ok`, `shows`, `problems`, `fixed_prompt`; thêm
+  `observed_attention=[{character_id,observed_target_id,evidence_basis,consistency,evidence}]`.
+  `observed_target_id` là ID catalog / `camera` / null; `evidence_basis` là eyes / head_body / interaction / none;
+  `consistency` là aligned / misaligned / uncertain; `evidence` là sự thật ngắn bằng tiếng Anh về ảnh.
+- `description_consistency` là consistent / conflicting / uncertain, tự đối chiếu quan sát với `shows`;
+  `attention_complete` là tự kiểm tra phủ đủ người, code tự tính lại. Code đối chiếu ID, chứng cứ và độ đầy đủ để
+  kết luận pass / fail / uncertain; `ok=true` không được ghi đè mâu thuẫn hoặc chứng cứ thiếu.
+- Không coi prompt là ảnh thật. Nhìn camera khi đang làm việc là lỗi dù ảnh đẹp. Tay chạm bàn phím không chứng
+  minh chú ý vào màn hình khi đầu/mắt hướng khác. Mắt nhỏ hoặc khuất tự nó không phải lỗi: direct_gaze thiếu chứng
+  cứ là uncertain, task_attention vẫn có thể có đủ chứng cứ đầu/thân.
+- `requests/attention-recheck.md` dành cho **một lượt xem lại có mục tiêu** khi quan sát thiếu hoặc tự mâu thuẫn;
+  dùng nguyên batch ảnh đính kèm ban đầu. Các chỗ điền là `kind`, `title`, `count`, `scenes`, `original_reviews`.
+  `scenes` chỉ rõ vị trí ảnh ban đầu, index và kế hoạch mong đợi; `original_reviews` là danh sách có index,
+  needs_recheck, problems và quan sát trước đó. Trả đầy đủ hàng QA cho các cảnh được chỉ định.
+  Đây là xem lại chứng cứ, không phải vẽ lại mù. Uncertain không kích hoạt vòng GPU vô hạn.
+- Giữ tối đa hai lượt vẽ lại ảnh. Cảnh chưa đạt vẫn có trạng thái non-pass trong bản nháp; không thêm cửa duyệt tay
+  hoặc chặn xuất video.
+
+**Chuyển động và Video QA:** dữ liệu cảnh mang kế hoạch attention, quan sát ảnh thật và trạng thái QA đã tính.
+Chuyển động giữ attention đã được duyệt; nếu ảnh gốc còn lỗi hoặc chưa chắc, mô tả trung thực tư thế/hướng nhìn
+thật, chọn hành động có thể bắt đầu từ đó. Không dùng H3 để sửa ảnh gốc bằng xoay đầu. Video QA kiểm tra attention
+drift bằng cùng chứng cứ và ngoại lệ từ lời kể, phân biệt lỗi mới với lỗi đã có ở khung đầu. Chỉ lỗi drift rõ, làm
+hỏng hành động chính mới có thể là severe theo ngưỡng hiện hành; giữ tối đa một lượt làm lại clip.
+
+## Pilot (chưa chạy)
+
+Pilot vài cảnh Satoshi / D.B. Cooper so các phiên bản (tỉ lệ push-in, hành động có nghĩa, attention đúng đích,
+đồ vật tự mọc ra, mặt ổn định, lỗi nặng và kết quả làm lại). Chỉ chạy GPU khi chủ kênh đồng ý.
+
+### Kiểm định video theo hướng nhìn
+
+Từ 1.2.0, Video QA ghi riêng attention_status (preserved, drift, source_mismatch, uncertain) và bằng chứng. Drift không được miễn vì severity=minor; nguồn sai từ đầu được gắn needs_source_review thay vì làm lại H3 mù quáng. qa_approved yêu cầu nguồn đạt và attention_status=preserved. Bố cục đối thoại phải xác định hướng đầu đến khuôn mặt người đối diện; tránh chỉ ghi nhìn lên/nhìn xuống khi chênh lệch độ cao gây hiểu nhầm là nhìn trần nhà.

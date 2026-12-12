@@ -1,0 +1,16 @@
+{
+ "name": "motion-director",
+ "version": "1.1.0",
+ "files": {
+  "SKILL.md": "006abcbf2d18619d2fe2c3642635e31dc3429a5c0cdeea38cda7002c87f32c9f",
+  "references/camera-and-action.md": "9b8a94df0f41c591bc9161eb794598ffb1674efa3d55bb3555a191a9a94605af",
+  "references/minimax-h3.md": "db34eb0e66e28801725a2a0fe7fab4d95ad3e3ed365a62045f3219a08bf04e29",
+  "references/video-quality.md": "d2a621ea94de8b3cbff9323e24fde2f277893132e6c24106840cfeee905400e7",
+  "requests/motion-plan.md": "510093f6bdb870ad7d531384600a14a9923a00c8ac031fb6b54bb91102ae7e7b",
+  "requests/motion-prompts.md": "6a7f264fca4d4b9c0da695c28272100319ee1b1c0eca43ee4e1f6c7cde5d2dd9",
+  "requests/video-review.md": "5f5486c635c4da050f8bb6d1867038f5635d0990f97a8d6c000640d4787f028f",
+  "shared/motion-vocabulary.md": "47de72b5cf6ce288733bbb75a118d0fbbe3717b211749718f46fd43c2c599fa3"
+ },
+ "description": "Plan, prompt and review meaningful MiniMax H3 image-to-video motion for VideoStudio documentary and news videos using actual scene pictures and fixed narration.",
+ "copied": 1796839172.9874926
+}

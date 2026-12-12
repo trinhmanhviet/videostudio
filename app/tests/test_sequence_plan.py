@@ -9,6 +9,7 @@ from PIL import Image
 
 from videostudio import cdp_images, motion_clips, sequence_plan, video_review
 from videostudio.sequence_plan import check_motion, check_visual, clean_motion, clean_visual
+from director_fixtures import pin_skills
 
 
 def vrow(index, shot='medium', location='office', people=1, exception='', function='action', blocking='A woman sits at the desk, both hands on the keyboard.'):
@@ -71,6 +72,8 @@ class Job:
         self.out.mkdir()
         if legacy:
             (self.out / 'script.json').write_text('{}', encoding='utf-8')
+        else:
+            pin_skills(self.out)
         self.job = {'id': 'job-1', 'output': str(self.out), 'request': {'content_style': 'news'},
                     'checkpoints': {'plan': {'visual_style': 'Documentary photograph',
                                              'characters': [{'character_id': 'c1', 'name': 'Lan', 'description': 'A woman of 30.'}]},
@@ -148,6 +151,16 @@ class Pictures(unittest.TestCase):
         later = FakeChatGPT(lambda p, a: self.fail('a resumed video must not plan and redraw now'))
         self.assertEqual(sequence_plan.direct_pictures(later, job.job, job.items, lambda: None, logs.append)['texts'], {})
 
+
+    def test_a_browser_hiccup_is_retried_by_the_step_not_saved_as_a_fallback(self):
+        # 2026-12-08, Satoshi: "Composer unavailable; no prompt sent" made the whole video skip its picture plan.
+        from videostudio.providers import TransientBrowserError
+        job = Job(self.tmp.name)
+        chat = FakeChatGPT(lambda p, a: TransientBrowserError('browser_unavailable: Composer unavailable; no prompt sent'))
+        with self.assertRaises(TransientBrowserError):
+            sequence_plan.direct_pictures(chat, job.job, job.items, lambda: None, lambda t: None)
+        saved = json.loads((job.out / sequence_plan.PLAN_FILE).read_text(encoding='utf-8')) if (job.out / sequence_plan.PLAN_FILE).exists() else {}
+        self.assertNotIn('fallback', saved)
 
 class Motion(unittest.TestCase):
     def setUp(self):
@@ -263,6 +276,8 @@ class VideoQA(unittest.TestCase):
         self.assertEqual(motion_clips.overrides(self.folder)[1]['attempt'], 1)
 
     def test_a_video_started_before_the_skills_has_no_video_qa(self):
+        import shutil
+        shutil.rmtree(self.job.out / 'director-skills')
         (self.job.out / 'speech.json').write_text('{}', encoding='utf-8')
         job = dict(self.job.job, output=str(self.job.out))
         self.assertFalse(video_review.wanted(job))

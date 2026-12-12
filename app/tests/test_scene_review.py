@@ -11,6 +11,7 @@ from PIL import Image
 from videostudio import cdp_images, motion_clips, scene_review
 from videostudio.core import Cancelled, digest
 from videostudio.providers import Pipeline, scene_image_prompt
+from director_fixtures import pin_skills
 
 STYLE = 'Realistic documentary, warm light.'
 LOOK = 'Mai: A 31-year-old woman, standing 162 cm tall, teal windbreaker.'
@@ -25,6 +26,7 @@ class Fixture(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.out = Path(self.tmp.name) / 'job'
         self.out.mkdir()
+        pin_skills(self.out)
         self.review_root = Path(self.tmp.name) / 'scene-review'
         patcher = patch.object(scene_review, 'SCENE_REVIEW_ROOT', self.review_root)
         patcher.start()
@@ -180,6 +182,9 @@ class MotionUsesTheRealPictureTests(Fixture):
         self.assertEqual(items[4]['shows'], 'Wide shot 4: Mai waits at a red light.')
 
     def test_a_video_started_before_the_skills_asks_as_before(self):
+        # This fixture explicitly predates all versioned skills, rather than the default pinned 1.1.0.
+        import shutil
+        shutil.rmtree(self.out / 'director-skills')
         (self.out / 'speech.json').write_text('{}', encoding='utf-8')
         self.run_review()
         self.job['checkpoints']['script']['scenes'] = [{'narration': s['narration'], 'visual_prompt': s['visual_prompt']} for s in self.scenes]

@@ -8,4 +8,6 @@ Avoid pull-outs, orbits, large zooms, sweeping camera travel, extreme perspectiv
 
 Preserve recognizable faces, head count, clothing, hands and important objects. Avoid large or rapid face rotations and motion that hides the main person for most of the clip unless the narrated action specifically requires moving away. Respect the person's actual starting orientation; do not force a figure shown from behind to turn toward the camera. Do not add readable text, captions, logos, transitions, morphs or style changes.
 
+Preserve source-approved attention during small actions. A task can remain legible from a profile or over-the-shoulder view without exposing the eyes. Start from actual observed attention even when picture QA is unresolved; do not claim the intended look exists or ask H3 to repair it through unnecessary head rotation.
+
 Clips last between 5 and 10 seconds at generation time; shorter scene durations are trimmed and longer narration continues from the last good frame. Complete the meaningful action within the generated clip, preferably leaving a calm, coherent final frame. Do not script events beyond 10 seconds. H3 audio is unused: omit sound cues, dialogue and music instructions.

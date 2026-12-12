@@ -1,0 +1,17 @@
+{
+ "name": "image-director",
+ "version": "1.1.0",
+ "files": {
+  "SKILL.md": "90662ea6b5f21858ae993f6ca0a13d4adc4f6ba549ba9c6e358c7db16fca3b38",
+  "references/character-continuity.md": "48614cdbcff70a6b7c590cda864077ad4d27c069af236713bb03932b345d0747",
+  "references/composition-and-shots.md": "36b062f0511c1a381edfa27857f3699fd23cbb54d6c6ffc81746253822d54bd7",
+  "references/physical-interaction.md": "b5f1210be1830d9a486970abdc0a536a8ad4a41d1eba79484eb19864883e766e",
+  "requests/picture-prompts.md": "5a7589f26b8a8dcd862b31ab5893ab8113640ab4ee0e2c6dd3f7cfd65c827fac",
+  "requests/picture-review.md": "19c4fe7fc948362adebe2c0f4dd6fe764cc48fa48f6507629a1614962b675cef",
+  "requests/visual-plan.md": "e962287a6e54e1d6568e5fd26d9d2e40309b95716b0a6d7a4ee74826ac43feca",
+  "shared/landscape-frame.md": "8a8324b4c83e4edd2b48e6e93fdf240415668da969a52ea82732a8317cc17a4f",
+  "shared/vocabulary.md": "cd49d2eb8628442c0c9207aecccd3439433ec231cf89858eb4c4f8e06c32137f"
+ },
+ "description": "Plan, write and review coherent documentary scene pictures for VideoStudio using fixed narration, Qwen Image and character references.",
+ "copied": 1796839172.9799738
+}

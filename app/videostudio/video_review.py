@@ -98,6 +98,7 @@ def contact_sheet(path, seconds, found, target, check, ffmpeg='ffmpeg'):
 POLICY = 'video-review-v1'
 BATCH = 4            # ChatGPT takes at most four pictures per message
 SEVERITIES = ('none', 'minor', 'severe')
+ATTENTION_STATES = ('preserved', 'drift', 'source_mismatch', 'uncertain')
 
 
 def wanted(job):
@@ -111,15 +112,16 @@ def verdict_file(clip):
     return Path(clip).with_suffix('.qa.json')
 
 
-def _load(clip, sha):
+def _load(clip, sha, review_key=None):
     try:
         saved = json.loads(verdict_file(clip).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    return saved if isinstance(saved, dict) and saved.get('policy') == POLICY and saved.get('sha256') == sha else None
+    return saved if (isinstance(saved, dict) and saved.get('policy') == POLICY and saved.get('sha256') == sha
+                     and (review_key is None or saved.get('review_key') == review_key and saved.get('attention_status') in ATTENTION_STATES)) else None
 
 
-def _rows(answer, wanted_indices):
+def _rows(answer, wanted_indices, require_attention=False):
     rows = answer.get('clips') if isinstance(answer, dict) else None
     out = {}
     for row in rows if isinstance(rows, list) else []:
@@ -128,6 +130,12 @@ def _rows(answer, wanted_indices):
         severity = row.get('severity')
         if severity not in SEVERITIES:
             continue
+        attention_status = row.get('attention_status')
+        attention_evidence = ' '.join(str(row.get('attention_evidence') or '').split())[:1000]
+        if require_attention:
+            if attention_status not in ATTENTION_STATES or not attention_evidence:
+                attention_status = 'uncertain'
+            if attention_status == 'drift':severity = 'severe'
         problems = row.get('problems') if isinstance(row.get('problems'), list) else []
         retake = ' '.join(str(row.get('retake_prompt') or '').split()) if severity == 'severe' else ''
         if retake and not 40 <= len(retake.split()) <= 220:
@@ -135,6 +143,9 @@ def _rows(answer, wanted_indices):
         out[row['index']] = {'severity': severity, 'ok': severity != 'severe',
                              'problems': [' '.join(str(p).split())[:300] for p in problems if str(p).strip()][:6],
                              'retake_prompt': retake[:2000]}
+        if require_attention:
+            out[row['index']].update(attention_status=attention_status, attention_evidence=attention_evidence,
+                                     needs_source_review=attention_status == 'source_mismatch')
     return out
 
 
@@ -148,13 +159,16 @@ def review(pipeline, job, scenes, texts, check, log, only=None, allow_retake=Tru
     Never raises except Cancelled."""
     from .core import Cancelled, digest
     from .motion_clips import overrides, request_retake
-    from .scene_review import moment, shows_beside
-    from .sequence_plan import MOTION_FILE, _attachments, _drop, kind_and_title
+    from .scene_review import moment, shows_beside, attention_beside
+    from .sequence_plan import MOTION_FILE, _attachments, _drop, kind_and_title, picture_plan_beside
+    from . import attention
     folder = Path(job['output']) / 'motion'
     ffmpeg = getattr(pipeline, 'ffmpeg', 'ffmpeg')
     kind, title = kind_and_title(job)
     from . import skill_loader
     director = skill_loader.for_job(job, 'motion-director')
+    use_attention = attention.enabled(director)
+    source_reviews, review_keys = {}, {}
     try:
         planned = {row['index']: row for row in json.loads((folder / MOTION_FILE).read_text(encoding='utf-8')).get('plan') or []}
     except (OSError, ValueError, TypeError, KeyError):
@@ -166,7 +180,12 @@ def review(pipeline, job, scenes, texts, check, log, only=None, allow_retake=Tru
             sha = digest(scene['motion_clip'])
         except OSError:
             continue
-        saved = _load(scene['motion_clip'], sha)
+        if use_attention:
+            picture_plan = picture_plan_beside(scene['path'], index)
+            source_reviews[index] = dict(picture_plan=picture_plan, **attention_beside(
+                scene['path'], picture_plan, texts[index][0] if index < len(texts) else None))
+            review_keys[index] = attention.fingerprint([director.manifest(), source_reviews[index], digest(scene['path'])])
+        saved = _load(scene['motion_clip'], sha, review_keys.get(index))
         if saved:
             verdicts[index] = saved
         else:
@@ -198,6 +217,7 @@ def review(pipeline, job, scenes, texts, check, log, only=None, allow_retake=Tru
                           'narration': narration[:1200], 'shows': (shows_beside(scene['path']) or moment(picture_text))[:1200],
                           'planned': {k: row[k] for k in ('camera_move', 'action', 'end_frame') if k in row},
                           'prompt': str(receipt.get('prompt') or '')[:2000],
+                          **({'source_attention': source_reviews[index]} if use_attention else {}),
                           'ffmpeg_flags': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in f.items()} for f in found[:12]]})
             sheets.append((index, sheet))
             extra[index] = {'sha256': sha, 'flags': found[:12], 'sheet_times': times}
@@ -214,13 +234,17 @@ def review(pipeline, job, scenes, texts, check, log, only=None, allow_retake=Tru
             break
         finally:
             _drop(files)
-        rows = _rows(answer, {i for i, _s, _h in batch})
+        rows = _rows(answer, {i for i, _s, _h in batch}, use_attention)
         for index, scene, _sha in batch:
             row = rows.get(index)
             if row is None:
                 log(f'Cảnh {index + 1}: ChatGPT không trả lời đúng mẫu về clip; giữ clip hiện có.')
                 continue
             verdict = {'policy': POLICY, **extra[index], **row}
+            if use_attention:
+                verdict.update(review_key=review_keys[index], source_qa_status=source_reviews[index]['qa_status'],
+                               qa_approved=row['ok'] and source_reviews[index]['qa_status'] == 'pass'
+                               and row['attention_status'] == 'preserved')
             part = verdict_file(scene['motion_clip']).with_suffix('.part.json')
             part.write_text(json.dumps(verdict, ensure_ascii=False, indent=1), encoding='utf-8')
             part.replace(verdict_file(scene['motion_clip']))
@@ -240,5 +264,8 @@ def review(pipeline, job, scenes, texts, check, log, only=None, allow_retake=Tru
             line += '; làm lại một lần cảnh ' + ', '.join(str(i + 1) for i in retakes)
         elif counts['severe'] and allow_retake:
             line += ' (đã làm lại rồi, không làm thêm)'
+        if use_attention:
+            unresolved = [i for i, v in verdicts.items() if v.get('attention_status') != 'preserved']
+            if unresolved:line += '; hướng nhìn chưa được duyệt ở cảnh ' + ', '.join(str(i + 1) for i in unresolved)
         log(line + '.')
     return retakes

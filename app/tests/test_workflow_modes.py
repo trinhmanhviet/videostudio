@@ -110,6 +110,21 @@ class ProvidedNarrationTests(unittest.TestCase):
         self.assertIn('16:9', WRITER_LANDSCAPE)
         self.assertIn('never write an aspect ratio', WRITER_LANDSCAPE)
 
+    def test_character_ids_in_capitals_are_made_lower_case_not_refused(self):
+        # 2026-12-08, Satoshi: ChatGPT wrote CHAR_001...; the video stopped at the plan three times.
+        from types import SimpleNamespace
+        pipeline = Pipeline.__new__(Pipeline)
+        pipeline.preflight = lambda scope=None: {'ready': True, 'checks': []}
+        pipeline.voices = SimpleNamespace(selected=lambda voice: None)
+        people = [{'character_id': 'CHAR_001', 'name': 'A', 'description': 'A man.'},
+                  {'character_id': 'char 001', 'name': 'B', 'description': 'A woman.'},
+                  {'character_id': '7', 'name': 'C', 'description': 'A child.'}]
+        pipeline.llm_json = lambda prompt, check: {'title': 'T', 'visual_style': 'documentary', 'music_prompt': 'piano', 'characters': people}
+        job = {'id': 'job', 'request': {'workflow_mode': 'provided_narration', 'idea': 'Một dòng.', 'voice_id': 'preset:test', 'image_provider': 'comfy'}}
+        with patch.dict('os.environ', {'VS_LLM_TRANSPORT': 'cdp'}):
+            plan = pipeline.plan(job, lambda: None)
+        self.assertEqual([c['character_id'] for c in plan['characters']], ['char_001', 'char_001_2', 'c_7'])
+
     def test_one_long_paragraph_is_split_into_sentence_scenes(self):
         from videostudio.providers import narration_lines
         sentence = 'Cảnh sát đến ngôi nhà lúc nửa đêm và thấy cửa sau vẫn mở toang. '
@@ -135,6 +150,117 @@ class ProvidedNarrationTests(unittest.TestCase):
                'checkpoints': {'plan': {'title': 'test'}, 'research': {'context': {}, 'sources': []}}}
         with self.assertRaises(ValueError):
             pipeline._provided_script_draft(job, lambda: None)
+
+    def _parts_job(self, count):
+        lines = [f'Dòng số {i + 1}.' for i in range(count)]
+        job = {'id': 'job', 'output': tempfile.mkdtemp(),
+               'request': {'workflow_mode': 'provided_narration', 'idea': '\n'.join(lines), 'duration_seconds': 30},
+               'checkpoints': {'plan': {'title': 'T', 'visual_style': 'documentary', 'visual_grouping_version': 1,
+                                        'characters': [{'character_id': 'satoshi', 'name': 'Satoshi', 'description': 'A man.'}]},
+                               'research': {'context': {}, 'sources': []}}}
+        return job, lines
+
+    @staticmethod
+    def _answer_for(prompt):
+        import json, re
+        data = json.loads(prompt[prompt.index('{"line_ids"'):])
+        ids = data['line_ids']
+        return data, {'scenes': [{'line_id': line_id, 'visual_prompt': 'The same desk', 'visual_group_id': 'desk',
+                                  'character_ids': ['satoshi']} for line_id in ids],
+                      'characters': [{'character_id': 'satoshi', 'name': 'Satoshi',
+                                      'appearance_evidence': ['grey hoodie', f'part of {ids[0]}']}]}
+
+    def test_a_long_narration_is_asked_in_parts_and_put_back_together(self):
+        # 2026-12-08, Satoshi: one answer for 132 lines came back empty three times.
+        job, lines = self._parts_job(100)
+        pipeline = Pipeline.__new__(Pipeline)
+        seen = []
+
+        def llm(prompt, check):
+            data, answer = self._answer_for(prompt)
+            seen.append(data)
+            return answer
+        pipeline.llm_json = llm
+        result = pipeline._provided_script_draft(job, lambda: None)
+        self.assertEqual([len(d['line_ids']) for d in seen], [34, 34, 32])
+        self.assertEqual([i for d in seen for i in d['line_ids']], [f'line-{i + 1:04}' for i in range(100)])
+        self.assertEqual(seen[1]['context_before'], lines[31:34])
+        self.assertEqual(seen[1]['previous_visual_prompt'], 'The same desk')
+        self.assertEqual(seen[0]['previous_visual_prompt'], '')
+        # One label per part: the same label in two parts is never merged into one picture.
+        self.assertEqual(len(result['scenes']), 3)
+        self.assertEqual(result['narration'], ' '.join(lines))
+        self.assertEqual(' '.join(s['narration'] for s in result['scenes']), ' '.join(lines))
+        self.assertEqual(result['characters'], [{'character_id': 'satoshi', 'name': 'Satoshi', 'appearance_evidence':
+                         ['grey hoodie', 'part of line-0001', 'part of line-0035', 'part of line-0069']}])
+
+    def test_a_short_narration_keeps_its_one_request_unchanged(self):
+        import json
+        job, lines = self._parts_job(40)
+        pipeline = Pipeline.__new__(Pipeline)
+        prompts = []
+
+        def llm(prompt, check):
+            prompts.append(prompt)
+            return self._answer_for(prompt)[1]
+        pipeline.llm_json = llm
+        result = pipeline._provided_script_draft(job, lambda: None)
+        self.assertEqual(len(prompts), 1)
+        plan = job['checkpoints']['plan']
+        self.assertTrue(prompts[0].endswith(json.dumps({'line_ids': [f'line-{i + 1:04}' for i in range(40)], 'narration_lines': lines,
+                                                         'visual_style': 'documentary', 'planned_characters': plan['characters']}, ensure_ascii=False)))
+        self.assertNotIn('This is part', prompts[0])
+        self.assertEqual(len(result['scenes']), 1)
+        self.assertEqual(result['characters'][0]['appearance_evidence'], ['grey hoodie', 'part of line-0001'])
+
+    def test_a_part_that_misses_a_line_stops_the_script(self):
+        job, _ = self._parts_job(90)
+        pipeline = Pipeline.__new__(Pipeline)
+
+        def llm(prompt, check):
+            data, answer = self._answer_for(prompt)
+            if data['line_ids'][0] != 'line-0001':
+                answer['scenes'].pop()
+            return answer
+        pipeline.llm_json = llm
+        with self.assertRaises(ValueError):
+            pipeline._provided_script_draft(job, lambda: None)
+
+    def test_an_empty_chatgpt_answer_is_asked_again_before_the_step_fails(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from videostudio.providers import TransientBrowserError
+        empty = Mock(status_code=409, json=lambda: {'ok': False, 'code': 'ask_again', 'error': 'empty'}, text='')
+        good = Mock(status_code=200, json=lambda: {'ok': True, 'data': {'your_response': {'fine': 1}}}, text='')
+        pipeline = Pipeline.__new__(Pipeline)
+        pipeline.context = SimpleNamespace(job='job', text_provider=None)
+        with patch.dict('os.environ', {'VS_LLM_TRANSPORT': 'cdp'}), patch('videostudio.providers.httpx.post', side_effect=[empty, good]) as post:
+            self.assertEqual(pipeline.llm_json('prompt', lambda: None), {'fine': 1})
+        self.assertEqual(post.call_count, 2)
+        with patch.dict('os.environ', {'VS_LLM_TRANSPORT': 'cdp'}), patch('videostudio.providers.httpx.post', return_value=empty) as post:
+            with self.assertRaises(TransientBrowserError):
+                pipeline.llm_json('prompt', lambda: None)
+        self.assertEqual(post.call_count, 3)
+
+    def test_a_browser_hiccup_that_sent_nothing_is_tried_again_after_a_pause(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        hiccup = Mock(status_code=503, json=lambda: {'ok': False, 'code': 'browser_unavailable', 'error': 'Composer unavailable; no prompt sent'}, text='')
+        good = Mock(status_code=200, json=lambda: {'ok': True, 'data': {'your_response': {'fine': 1}}}, text='')
+        pipeline = Pipeline.__new__(Pipeline)
+        pipeline.context = SimpleNamespace(job='job', text_provider=None)
+        with patch.dict('os.environ', {'VS_LLM_TRANSPORT': 'cdp'}), patch('videostudio.providers.UNSENT_PAUSE', 0),                 patch('videostudio.providers.httpx.post', side_effect=[hiccup, good]) as post:
+            self.assertEqual(pipeline.llm_json('prompt', lambda: None), {'fine': 1})
+        self.assertEqual(post.call_count, 2)
+
+    def test_an_answer_string_missing_its_last_bracket_is_still_read(self):
+        from videostudio.providers import closed_json
+        self.assertEqual(closed_json('{"scenes":[{"index":0,"prompt":"a \\"quoted\\" word }"}]'),
+                         {'scenes': [{'index': 0, 'prompt': 'a "quoted" word }'}]})
+        self.assertEqual(closed_json('{"a": 1}'), {'a': 1})
+        self.assertIsNone(closed_json('{"a": [1}'))          # wrong bracket order is not guessed
+        self.assertIsNone(closed_json('{"a": "open string'))  # cut inside a text is not guessed
+        self.assertIsNone(closed_json('not json'))
 
     def test_supplied_narration_is_never_rewritten_after_duration_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'VS_DURATION_REWRITE_ATTEMPTS': '3'}):

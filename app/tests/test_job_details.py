@@ -56,6 +56,40 @@ class JobDetailsTests(unittest.TestCase):
         path.with_suffix('.checkpoint.json').write_text(json.dumps({'sha256': digest(path), 'prompt': 'red room'}))
         self.assertEqual(self.service().snapshot(self.job['id'])['image_count'], 0)
 
+    def directed_image(self):
+        from director_fixtures import pin_skills
+        from videostudio import sequence_plan, skill_loader, scene_review
+        pin_skills(self.root)
+        job=self.store.get(self.job['id']);director=skill_loader.for_job(job,'image-director')
+        kind,title=sequence_plan.kind_and_title(job);characters,style=sequence_plan._bible(job)
+        scenes=[{'index':i,'seconds':round(float(u.get('duration') or 0),1),'narration':sequence_plan._text(u.get('narration'),1200),
+                 'written_scene':scene_review.moment(u['visual_prompt'])[:1200],'character_ids':list(u.get('character_ids') or [])} for i,u in enumerate(self.scenes)]
+        key=sequence_plan._sha([sequence_plan.POLICY,director.manifest(),kind,title,style,characters,scenes])
+        text='A wide view of the red room with a desk.'
+        (self.root/'visual-sequence-plan.json').write_text(json.dumps({'policy':sequence_plan.POLICY,'key':key,'texts':{'0':text}}))
+        return self.image(prompt=scene_review.with_scene(self.scenes[0]['visual_prompt'],text))
+
+    def test_current_director_prompt_is_visible_before_images_stage_finishes(self):
+        path=self.directed_image();before=self.store.get(self.job['id'])
+        self.assertEqual(self.service().snapshot(self.job['id'])['image_count'],1)
+        self.assertEqual(self.service().image_bytes(self.job['id'],0),path.read_bytes())
+        self.assertEqual(before,self.store.get(self.job['id']))
+
+    def test_directed_preview_rejects_a_plan_for_changed_narration(self):
+        self.directed_image();changed=[dict(self.scenes[0],narration='A different moment.'),self.scenes[1]]
+        with self.store.db() as c:c.execute('UPDATE checkpoints SET value=? WHERE job=? AND stage=?',(json.dumps({'scenes':changed}),self.job['id'],'speech'))
+        self.assertEqual(self.service().snapshot(self.job['id'])['image_count'],0)
+
+    def test_directed_preview_rejects_changed_plan_text_or_image_bytes(self):
+        path=self.directed_image();plan=self.root/'visual-sequence-plan.json';saved=json.loads(plan.read_text());saved['texts']['0']='A different scene.';plan.write_text(json.dumps(saved))
+        self.assertEqual(self.service().snapshot(self.job['id'])['image_count'],0)
+        self.directed_image();path.write_bytes(b'changed')
+        self.assertEqual(self.service().snapshot(self.job['id'])['image_count'],0)
+
+    def test_missing_prompt_is_not_a_valid_partial_receipt(self):
+        path=self.image();saved=json.loads(path.with_suffix('.checkpoint.json').read_text());saved.pop('prompt');path.with_suffix('.checkpoint.json').write_text(json.dumps(saved))
+        self.assertEqual(self.service().snapshot(self.job['id'])['image_count'],0)
+
     def test_image_read_revalidates_receipt_and_bytes(self):
         path = self.image()
         service = self.service()
