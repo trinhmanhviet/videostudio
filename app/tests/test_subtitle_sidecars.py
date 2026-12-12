@@ -26,10 +26,24 @@ class SidecarTests(unittest.TestCase):
         self.assertTrue(self.srt.exists())
         self.job['checkpoints']['render']=second
         self.assertIn(Path(first['video']).with_suffix('.srt'),job_deliverables(self.job))
-    def test_pair_has_its_own_srt_files(self):
+    def test_pair_shares_one_srt_and_ass_file(self):
+        ass=self.folder/'subtitles.ass';ass.write_text('[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Xin chào\n',encoding='utf8')
+        self.job['checkpoints']['subtitles']['ass_path']=str(ass)
         result=publish_pair(self.job,{'video':self.video(),'video_ngang':self.video('wide.mp4'),'assets':[]})
-        for key in ('video','video_ngang'):
-            self.assertEqual(Path(result[key]).with_suffix('.srt').read_bytes(),self.srt.read_bytes())
+        self.job['checkpoints']['render']=result
+        doc=Path(result['video']);wide=Path(result['video_ngang'])
+        shared_stem=doc.stem[:-4]
+        shared_srt=doc.with_name(shared_stem+'.srt')
+        shared_ass=doc.with_name(shared_stem+'.ass')
+        self.assertEqual(shared_srt.read_bytes(),self.srt.read_bytes())
+        self.assertEqual(shared_ass.read_bytes(),ass.read_bytes())
+        self.assertFalse(doc.with_suffix('.srt').exists())
+        self.assertFalse(wide.with_suffix('.srt').exists())
+        self.assertFalse(doc.with_suffix('.ass').exists())
+        self.assertFalse(wide.with_suffix('.ass').exists())
+        deliverables=job_deliverables(self.job)
+        self.assertIn(shared_srt,deliverables)
+        self.assertIn(shared_ass,deliverables)
     def test_edited_captions_only_use_current_overlays(self):
         overlays=self.folder/'edit-overlays.ass'
         overlays.write_text('[Events]\nDialogue: 0,0:00:00.00,0:00:10.00,Title,,0,0,0,,Title\nDialogue: 1000,0:00:02.00,0:00:03.50,Caption,,0,0,0,,{\\b1}Nội dung\\Nmới\n',encoding='utf8')

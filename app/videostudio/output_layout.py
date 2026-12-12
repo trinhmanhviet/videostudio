@@ -124,19 +124,29 @@ def publish_subtitles(job,result,overwrite=True):
             source=Path(subtitles[key]) if isinstance(subtitles.get(key),str) else None
             if source and source.suffix.lower() in ('.srt','.ass','.vtt') and source.is_file():sources[source.suffix.lower()]=source
     files=[]
-    for key in ('video','video_ngang'):
-        if not isinstance(result.get(key),str):continue
-        video=Path(result[key])
-        if not video.is_file():continue
-        actual=dict(sources)
-        if key=='video' and result.get('video_ngang') and (folder/'subtitles-doc.ass').is_file():actual['.ass']=folder/'subtitles-doc.ass'
-        for suffix,source in actual.items():
-            target=video.with_suffix(suffix)
+    has_pair=isinstance(result.get('video'),str) and isinstance(result.get('video_ngang'),str) and Path(result['video']).is_file() and Path(result['video_ngang']).is_file()
+    if has_pair:
+        primary=Path(result['video'])
+        shared_stem=re.sub(r'_(?:doc|ngang)$','',primary.stem)
+        for suffix,source in sources.items():
+            target=primary.with_name(shared_stem+suffix)
             if source.resolve()!=target.resolve() and (overwrite or not target.exists()):
                 temporary=target.with_name(target.name+'.'+uuid.uuid4().hex+'.tmp')
                 try:shutil.copy2(source,temporary);temporary.replace(target)
                 finally:temporary.unlink(missing_ok=True)
             if target.is_file():files.append(target)
+    else:
+        for key in ('video','video_ngang'):
+            if not isinstance(result.get(key),str):continue
+            video=Path(result[key])
+            if not video.is_file():continue
+            for suffix,source in sources.items():
+                target=video.with_suffix(suffix)
+                if source.resolve()!=target.resolve() and (overwrite or not target.exists()):
+                    temporary=target.with_name(target.name+'.'+uuid.uuid4().hex+'.tmp')
+                    try:shutil.copy2(source,temporary);temporary.replace(target)
+                    finally:temporary.unlink(missing_ok=True)
+                if target.is_file():files.append(target)
     if not files:return result
     records={str(Path(item['path']).resolve()):item for item in result.get('assets',[])}
     for path in files:records[str(path.resolve())]=asset(path)
@@ -159,4 +169,11 @@ def job_deliverables(job):
     videos=list(dict.fromkeys(job_video_files(job) + ([Path(landscape)] if landscape else [])))
     # Story episodes also deliver an MP3 and per-orientation SRT files beside the videos.
     story=[Path(p) for p in job.get('checkpoints', {}).get('render', {}).get('story_files', []) if Path(p).is_file() and Path(p) not in videos]
-    return videos+[video.with_suffix(suffix) for video in videos for suffix in ('.srt','.ass','.vtt') if video.with_suffix(suffix).is_file() and video.with_suffix(suffix) not in story]+story
+    sub_candidates=[]
+    for video in videos:
+        shared_stem=re.sub(r'_(?:doc|ngang)$','',video.stem)
+        for suffix in ('.srt','.ass','.vtt'):
+            for candidate in (video.with_name(shared_stem+suffix),video.with_suffix(suffix)):
+                if candidate.is_file() and candidate not in story and candidate not in sub_candidates:
+                    sub_candidates.append(candidate)
+    return videos+sub_candidates+story

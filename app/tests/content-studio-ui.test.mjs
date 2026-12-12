@@ -183,3 +183,30 @@ test('JSON speech batches accept every integer from 1 to 512 and reject invalid 
   for(const size of [1,17,256,512])assert.equal(ui.parseImport(JSON.stringify([{text:'Voice',speech_batch_size:size}]),'voice.json')[0].speech_batch_size,size);
   for(const size of [0,513,1.5,'invalid'])assert.throws(()=>ui.parseImport(JSON.stringify([{text:'Voice',speech_batch_size:size}]),'voice.json'));
 });
+
+test('formatDriveRows shows compact portrait/landscape Drive rows and deduplicated srt/ass buttons',()=>{
+  const legacy=[
+    {name:'baltic_doc.ass',download:'/dl/doc.ass',link:'https://drive/1'},
+    {name:'baltic_doc.mp4',download:'/dl/doc.mp4',link:'https://drive/2'},
+    {name:'baltic_doc.srt',download:'/dl/doc.srt',link:'https://drive/3'},
+    {name:'baltic_ngang.ass',download:'/dl/ngang.ass',link:'https://drive/4'},
+    {name:'baltic_ngang.mp4',download:'/dl/ngang.mp4',link:'https://drive/5'},
+    {name:'baltic_ngang.srt',download:'/dl/ngang.srt',link:'https://drive/6'},
+  ];
+  const rows=plain(ui.formatDriveRows(legacy));
+  assert.deepEqual(rows.map(r=>[r.label,r.showDriveLink]),[
+    ['Tải bản dọc',true],
+    ['Tải bản ngang',true],
+    ['Tải sub srt',false],
+    ['Tải sub ass',false],
+  ]);
+  const shared=[
+    {name:'baltic_doc.mp4',download:'/dl/doc.mp4',link:'https://drive/2'},
+    {name:'baltic_ngang.mp4',download:'/dl/ngang.mp4',link:'https://drive/5'},
+    {name:'baltic.srt',download:'/dl/shared.srt',link:'https://drive/7'},
+    {name:'baltic.ass',download:'/dl/shared.ass',link:'https://drive/8'},
+  ];
+  const rows2=plain(ui.formatDriveRows(shared));
+  assert.equal(rows2[2].file.name,'baltic.srt');
+  assert.equal(rows2[3].file.name,'baltic.ass');
+});
