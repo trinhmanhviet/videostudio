@@ -128,6 +128,9 @@ class AnimationScriptTests(unittest.TestCase):
 
     def test_fixed_pacing_is_preserved_and_matches_real_engine_validator(self):
         import ast
+        from memestudio.engine.action_cues import validate_cues
+        from memestudio.engine.scene_fx import validate_effects
+        from memestudio.engine.scene_staging import validate_staging
         data = self.valid()
         data.update(start=9, gap=9, react=9, tail=9)
         script = self.api.validate(data, self.catalog, REQUEST)
@@ -137,7 +140,11 @@ class AnimationScriptTests(unittest.TestCase):
         validator = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == 'validate')
         scope = {'FACES': {'faces': self.catalog.faces},
                  'CATALOG': dict(self.catalog.costumes, **self.catalog.accessories),
-                 'BACKGROUNDS': self.catalog.root / 'assets/backgrounds', 'ACTIONS': self.api.ACTIONS}
+                 'BACKGROUNDS': self.catalog.root / 'assets/backgrounds', 'ACTIONS': self.api.ACTIONS,
+                 'validate_cues': validate_cues, 'validate_staging': validate_staging,
+                 'validate_effects': validate_effects, 'FX_LIB': {},
+                 'POSE_SPRITES': self.catalog.sprites,
+                 'PROP_SIZES': self.catalog.prop_sizes}
         exec(compile(ast.Module(body=[validator], type_ignores=[]), '<engine-validator>', 'exec'), scope)
         self.assertEqual(scope['validate'](script), [])
 

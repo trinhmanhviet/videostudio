@@ -5,6 +5,7 @@ validated script can be previewed manually or handed to the automatic pipeline.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -101,12 +102,25 @@ class AnimationCatalog:
         if not self.costumes or not self.faces or not self.backgrounds:
             raise MemeScriptError('Animation catalog needs costumes, faces and backgrounds')
         self.props = {}
+        self.effects = {}
+        from memestudio.engine.prop_layer import load_sizes
+        self.prop_sizes = load_sizes(pack / 'prop_sizes.json')
+        try:
+            self.sprites = {(i['costume'], i['pose']): i for i in
+                            json.loads((pack / 'rig/poses/poses.json').read_text(encoding='utf-8'))['items']}
+        except (OSError, ValueError, KeyError, TypeError):
+            self.sprites = {}
         library = self.root.parent/'assets/Meme_Animation_Asset_Pack/catalog/library.json'
         if library.is_file():
             for item in json.loads(library.read_text(encoding='utf8')).get('items',[]):
+                if item.get('kind')=='fx' and _identifier(item.get('id','')):
+                    fx_path=(library.parent/item['file']).resolve()
+                    if fx_path.is_relative_to(library.parent.resolve()) and fx_path.is_file():self.effects[item['id']]=fx_path
                 if item.get('kind')=='prop' and _identifier(item.get('id','')):
                     path=(library.parent/item['file']).resolve()
                     if path.is_relative_to(library.parent.resolve()) and path.is_file():self.props[item['id']]=path
+        for path in (pack/'props').glob('*.png'):
+            if _identifier(path.stem):self.props.setdefault(path.stem,path.resolve())
         self.assets = {}
         self._refresh_assets()
 
@@ -126,17 +140,55 @@ class AnimationCatalog:
         self._refresh_assets()
         payload = [(p.relative_to(self.root).as_posix(), digest) for p, digest in self.assets.items()]
         payload += [('prop:'+key,hashlib.sha256(path.read_bytes()).hexdigest()) for key,path in sorted(self.props.items())]
+        payload += [('fx:'+key,hashlib.sha256(path.read_bytes()).hexdigest()) for key,path in sorted(self.effects.items())]
         return hashlib.sha256(json.dumps(payload, separators=(',', ':')).encode()).hexdigest()
 
-    def describe_for_prompt(self):
-        return json.dumps({'costumes': sorted(self.costumes), 'accessories': sorted(self.accessories),
-                           'faces': sorted(self.faces), 'backgrounds': sorted(self.backgrounds),
-                           'actions_actor_arity': ACTIONS, 'props':sorted(self.props)}, ensure_ascii=False)
+    def describe_for_prompt(self, *, include_cues=False):
+        """Describe legacy capabilities; cue guidance is an explicit caller opt-in.
+
+        Automatic story generation keeps the default until cue pilots are reviewed.
+        """
+        description = {'costumes': sorted(self.costumes), 'accessories': sorted(self.accessories),
+                       'faces': sorted(self.faces), 'backgrounds': sorted(self.backgrounds),
+                       'actions_actor_arity': ACTIONS, 'props': sorted(self.props),
+                       'effects': {'assets':sorted(self.effects), 'beat_field':'fx',
+                                   'example':{'kind':'flames','actor':'actor_id','anchor':'hips','at':.25},
+                                   'anchors':['hips','mouth','head','ground','background']}}
+        if include_cues:
+            from memestudio.engine.action_cues import VERSION
+            description['cue_contract'] = {
+                'compiler_version': VERSION,
+                'actions': ['press', 'fall', 'transfer'],
+                'poses': list(POSES), 'sprite_required': sorted(SPRITE_FALLBACK),
+                'cue': {'at': 'number 0..1', 'actor_id': 'optional if focus/who identifies one actor',
+                        'act': 'optional: press|fall|transfer', 'target_prop': 'existing prop ID for an action',
+                        'pose': 'optional {actor_id: pose spec}', 'emo': 'optional {actor_id: face ID}',
+                        'props': 'optional PATCH {prop_id: state}'},
+                'sprites': [{'costume': costume, 'pose': pose, 'hand_r': item.get('hand_r')}
+                            for (costume, pose), item in sorted(self.sprites.items())],
+                'guidance': (
+                    'Explicit opt-in only: set top-level compiler_version; do not enable for automatic jobs '
+                    'until pilots are reviewed. Legacy beat fields describe setup; optional cue describes '
+                    'one timed change. cue.props is a PATCH: omitted props retain their state. '
+                    'Use only catalog poses and faces; unsupported sprites and held poses without hand_r '
+                    'are errors, never substitute stand. press only supports a renderable smartphone held '
+                    'by a different standing partner; table targets, self-held targets and invented speaker '
+                    'buttons are unsupported. At press contact, keep the target held by the same owner '
+                    'and both partners standing; do not hide, move or hand off the phone in that cue. '
+                    'Its emotion reaction occurs 0.24s after contact. '
+                    'transfer needs one renderable target_prop already held by the donor, with cue.props '
+                    'changing its owner to the receiver; actor_id must be donor or receiver. Both contact '
+                    'partners must already use rig stand before anticipation; cue.pose stand at contact '
+                    'cannot repair a nonstanding setup. The receiver approaches during the 0.28s before '
+                    'contact. fall must start from standing, with target_prop identifying its physical cause and a landing pose '
+                    'lie_back/lie_front/fall; stand is not a landing. Reject unsupported staging before render.'),
+            }
+        return json.dumps(description, ensure_ascii=False)
 
 
 
 
-def validate(data, catalog, request, lenient=False, *, metadata_only=False, enforce_beat_count=True):
+def validate(data, catalog, request, lenient=False, *, metadata_only=False, enforce_beat_count=True, planning=False):
     """Return a plain engine script, applying deterministic bounded local repair.
 
     Strict mode reports invalid structures/references together as MemeScriptError.
@@ -147,6 +199,14 @@ def validate(data, catalog, request, lenient=False, *, metadata_only=False, enfo
     if not isinstance(data, dict):
         raise MemeScriptError('JSON object required')
     beats = data.get('beats')
+    cue_requested = 'compiler_version' in data or (isinstance(beats, list) and any(
+        isinstance(beat, dict) and 'cue' in beat for beat in beats))
+    compiler_meta = {}
+    if cue_requested:
+        from memestudio.engine.action_cues import VERSION, validate_cues
+        if data.get('compiler_version') != VERSION:
+            raise MemeScriptError(f'compiler_version must be {VERSION!r} for cues')
+        compiler_meta = {'compiler_version': VERSION}
     if not metadata_only and (not isinstance(beats, list) or not beats):
         raise MemeScriptError('beats must be a non-empty list')
     problems = []
@@ -282,12 +342,19 @@ def validate(data, catalog, request, lenient=False, *, metadata_only=False, enfo
         if aid is not None and not _known(aid,catalog.props):raise MemeScriptError('Unknown prop asset')
         if not label:raise MemeScriptError('A prop needs a display label')
         props[pid]={'asset':aid,'label':label[:64]}
+        if 'layout' in card or 'layout_preset' in card:
+            from memestudio.engine.prop_layer import prop_layout
+            prop_layout(pid,card)
+            if 'layout' in card:props[pid]['layout']=copy.deepcopy(card['layout'])
+            if 'layout_preset' in card:
+                if not isinstance(card['layout_preset'],str):raise MemeScriptError('Invalid prop layout preset')
+                props[pid]['layout_preset']=card['layout_preset']
     prop_meta={'props':props} if 'props' in data else {}
 
     if metadata_only:
         if problems and not lenient:
             raise MemeScriptError('; '.join(problems[:40]))
-        return {**bands, **PACING, **prop_meta, 'speed': SPEED, 'narrator_voice': voice,
+        return {**bands, **PACING, **prop_meta, **compiler_meta, 'speed': SPEED, 'narrator_voice': voice,
                 'cast': cast, 'scenes': scenes, 'adaptation_note': _text(data.get('adaptation_note'))}
 
     normalized = []
@@ -351,6 +418,15 @@ def validate(data, catalog, request, lenient=False, *, metadata_only=False, enfo
                 punch = {'who': punch['who'], 'face': punch['face']}
         normalized.append({'scene': scene, 'who': who, 'focus': focus, 'text': text,
                            'emo': emo, 'act': act, 'punch': punch})
+        if 'cue' in beat:
+            normalized[-1]['cue'] = copy.deepcopy(beat['cue'])
+        if 'fx' in beat:
+            normalized[-1]['fx'] = copy.deepcopy(beat['fx'])
+        if 'stage' in beat:
+            normalized[-1]['stage'] = copy.deepcopy(beat['stage'])
+        if 'background' in beat:
+            if not _known(beat['background'],catalog.backgrounds):raise MemeScriptError('Unknown beat background')
+            normalized[-1]['background']=beat['background']
         for field in ('pause_before','pause_after','reaction_seconds'):
             if field in beat:
                 value=beat[field]
@@ -375,6 +451,10 @@ def validate(data, catalog, request, lenient=False, *, metadata_only=False, enfo
             if not isinstance(values,dict):raise MemeScriptError('Beat pose must be an object of actor: pose')
             poses={}
             for cid,spec in values.items():
+                if cue_requested:
+                    # The engine validates exact setup specs, including sprite support.
+                    poses[cid] = copy.deepcopy(spec)
+                    continue
                 if not _known(cid,here):
                     bad(f'{where}: pose for an actor not in the scene: {cid}');continue
                 value=clean_pose(spec,cid,here,props,cast[cid].get('costume'),drawn)
@@ -393,8 +473,25 @@ def validate(data, catalog, request, lenient=False, *, metadata_only=False, enfo
         raise MemeScriptError('; '.join(problems[:40]))
     if len(normalized) < 2:
         raise MemeScriptError('Script has fewer than two usable beats; narrative text cannot be repaired locally')
-    return {**bands, **PACING, **prop_meta, 'speed': SPEED, 'narrator_voice': voice, 'cast': cast, 'scenes': scenes,
-            'beats': normalized, 'adaptation_note': _text(data.get('adaptation_note'))}
+    script = {**bands, **PACING, **prop_meta, **compiler_meta, 'speed': SPEED, 'narrator_voice': voice,
+              'cast': cast, 'scenes': scenes, 'beats': normalized,
+              'adaptation_note': _text(data.get('adaptation_note'))}
+    if cue_requested:
+        # Check original setup too: normalization must not erase invalid fields/references.
+        cue_problems = validate_cues(data, catalog.faces, catalog.sprites, catalog.prop_sizes, allow_pending=planning)
+        if not cue_problems:
+            cue_problems = validate_cues(script, catalog.faces, catalog.sprites, catalog.prop_sizes, allow_pending=planning)
+        if cue_problems:
+            raise MemeScriptError('; '.join(cue_problems[:40]))
+    if any('fx' in b for b in normalized):
+        from memestudio.engine.scene_fx import validate_effects
+        fx_problems=validate_effects(script,catalog.effects)
+        if fx_problems:raise MemeScriptError('; '.join(fx_problems[:40]))
+    if any('stage' in b for b in normalized):
+        from memestudio.engine.scene_staging import validate_staging
+        stage_problems=validate_staging(script)
+        if stage_problems:raise MemeScriptError('; '.join(stage_problems[:40]))
+    return script
 
 
 def to_checkpoint(script, catalog_fingerprint):

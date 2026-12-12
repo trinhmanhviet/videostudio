@@ -23,6 +23,9 @@ import wave
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from prop_layer import layer as prop_layer, validate as validate_props, load_sizes as load_prop_sizes
+from action_cues import VERSION as CUE_VERSION, validate_cues, expand_beats
+from scene_fx import validate_effects, layer as effect_layer
+from scene_staging import validate_staging, describe_staging, render_staging
 from html import escape
 from PIL import ImageFont
 
@@ -47,10 +50,13 @@ PARTS = PACK / 'rig' / 'parts'
 BACKGROUNDS = PACK / 'backgrounds'
 PROP_ROOT=ROOT/'assets/Meme_Animation_Asset_Pack/catalog'
 PROP_LIB={}
+FX_LIB={}
 PROP_LAYOUTS = {}
 if (PROP_ROOT/'library.json').is_file():
     for item in json.loads((PROP_ROOT/'library.json').read_text(encoding='utf8')).get('items',[]):
         path=(PROP_ROOT/item['file']).resolve()
+        if item.get('kind') == 'fx' and path.is_relative_to(PROP_ROOT.resolve()) and path.is_file():
+            FX_LIB[item['id']] = path
         if item.get('kind') == 'prop' and path.is_relative_to(PROP_ROOT.resolve()) and path.is_file():
             PROP_LIB[item['id']] = path
             if isinstance(item.get('handheld_layout'), dict):
@@ -116,6 +122,10 @@ def validate(script):
             bad.append(f'{where}.scene không có: {b.get("scene")}')
             continue
         here = scene['cast']
+        if 'background' in b and (not isinstance(b['background'], str)
+                or b['background'] != Path(b['background']).name
+                or not (BACKGROUNDS / f"{b['background']}.png").is_file()):
+            bad.append(f'{where}.background không có file: {b.get("background")}')
         if b.get('who') != 'N' and b.get('who') not in here:
             bad.append(f'{where}.who phải là "N" hoặc vai có trong cảnh: {b.get("who")}')
         if b.get('who') == 'N' and b.get('focus') not in here:
@@ -156,6 +166,10 @@ def validate(script):
         for key in ('pause_before','pause_after','reaction_seconds'):
             value=beat.get(key,0)
             if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=2:bad.append('Invalid comic pause')
+    bad.extend(validate_cues(script, faces, POSE_SPRITES, PROP_SIZES))
+    bad.extend(validate_staging(script))
+    if any(b.get('fx') for b in script.get('beats', [])):
+        bad.extend(validate_effects(script, FX_LIB))
     return bad
 
 
@@ -167,6 +181,7 @@ if '--check' in sys.argv:
     raise SystemExit(1 if problems else 0)
 
 SCRIPT = json.loads((HERE / 'script.json').read_text(encoding='utf-8'))
+CUES = SCRIPT.get('compiler_version') == CUE_VERSION
 _problems = validate(SCRIPT)
 if _problems:
     fail('script.json lỗi:\n' + '\n'.join(_problems))
@@ -241,12 +256,19 @@ for i, (beat, v) in enumerate(zip(SCRIPT['beats'], VOICE)):
     BEATS.append(b)
 payoff_start = BEATS[-1]['end']
 D = round(max(cursor + TAIL, payoff_start + 1.4), 2)
+for i, beat in enumerate(BEATS):
+    beat['display_end'] = BEATS[i+1]['start'] if i+1 < len(BEATS) else D
+try:
+    VISUAL_BEATS = expand_beats(BEATS, enabled=CUES)
+except ValueError as error:
+    fail(str(error))
 prop_states = {}
 previous_scene = None
-for i, beat in enumerate(BEATS):
+for i, beat in enumerate(VISUAL_BEATS):
     if beat['scene'] != previous_scene:
         prop_states = {pid: state for pid, state in prop_states.items() if state['placement'] == 'table'}
         previous_scene = beat['scene']
+    beat['_before_props'] = dict(prop_states)
     for pid, value in beat.get('props', {}).items():
         state = dict(value)
         prop_states.pop(pid, None)
@@ -259,15 +281,22 @@ for i, beat in enumerate(BEATS):
                            if old['placement'] != 'held' or old.get('owner') != state.get('owner')}
         prop_states[pid] = state
     beat['_prop_states'] = dict(prop_states)
-    beat['display_end'] = BEATS[i+1]['start'] if i+1 < len(BEATS) else D
 SCENE_ORDER, _seen = [], {}
-for b in BEATS:
-    if not SCENE_ORDER or SCENE_ORDER[-1]['scene'] != b['scene']:
+_background, _background_scene = None, None
+for b in VISUAL_BEATS:
+    if b['scene'] != _background_scene:
+        _background = SCRIPT['scenes'][b['scene']]['bg']
+        _background_scene = b['scene']
+    _background = b.get('background', _background)
+    if not SCENE_ORDER or SCENE_ORDER[-1]['scene'] != b['scene'] or SCENE_ORDER[-1]['background'] != _background:
         _seen[b['scene']] = _seen.get(b['scene'], 0) + 1
         # Instance ids must not collide with a real scene named e.g. room_2
         # when the story returns to room for a second time.
         sid = f'block_{len(SCENE_ORDER):04}'
-        SCENE_ORDER.append({'id': sid, 'scene': b['scene'], 'location':SCRIPT['scenes'][b['scene']]['bg'], 'start': 0.0 if not SCENE_ORDER else b['start'] - 0.15, 'beats': []})
+        same_scene = bool(SCENE_ORDER and SCENE_ORDER[-1]['scene'] == b['scene'])
+        SCENE_ORDER.append({'id': sid, 'scene': b['scene'], 'location':SCRIPT['scenes'][b['scene']]['bg'],
+                            'background': _background, 'continues': same_scene,
+                            'start': 0.0 if not SCENE_ORDER else b['start'] - (0 if same_scene else 0.15), 'beats': []})
     SCENE_ORDER[-1]['beats'].append(b)
 for n, sc in enumerate(SCENE_ORDER):
     sc['end'] = SCENE_ORDER[n + 1]['start'] if n + 1 < len(SCENE_ORDER) else D
@@ -313,6 +342,9 @@ def placed(item, offset=None):
 def character(sc, cid):
     I = inst(sc, cid)
     held_props = prop_layer(SCRIPT.get('props', {}), sc, PROP_LIB, copy, owner=cid, asset_layouts=PROP_LAYOUTS, sizes=PROP_SIZES)
+    # A drawn body hides armR, so its hand attachment must be outside that joint.
+    sprite_props = held_props.replace(f'{sc["id"]}_prop_', f'{sc["id"]}_sprite_prop_') if CUES else ''
+    sprite_grip = (f'<div id="{I}_sprite_grip" class="joint" style="opacity:0">{sprite_props}</div>' if CUES else '')
     grip_x, grip_y = RIGHT_HAND_GRIP['hang']
     card = SCRIPT['cast'][cid]
     costume = CATALOG[card['costume']]
@@ -361,10 +393,16 @@ def character(sc, cid):
     seats = ''.join(seat_html(I, pid, POSE_SPRITES.get((card['costume'], 'sit')) if (card['costume'], 'sit') in sc.get('sprites', {}).get(cid, ()) else None)
                     for pid in sorted(sc.get('seats', {}).get(cid, ())))
     sprites = ''.join(sprite_html(I, POSE_SPRITES[key]) for key in sorted(sc.get('sprites', {}).get(cid, ())))
+    effects = effect_layer(sc, cid, BEATS, FX_LIB, copy, js, sfx)
+    stage_back = ''.join(sc.get('_stage_back', {}).get(cid, []))
+    stage_front = ''.join(sc.get('_stage_front', {}).get(cid, []))
+    staged = any(b.get('stage') for b in BEATS)
+    stage_open = f'<div id="{I}_stage_pose" class="joint">' if staged else ''
+    stage_close = '</div>' if staged else ''
     return f'''
           <div id="{I}" class="joint" style="left:{sc['x'][cid]}px; top:{HIP_Y}px"><div class="joint unit">
             <img id="{I}_shadow" src="{p[55]}" alt="" style="position:absolute; left:-60px; top:{30 if dress else 36}px; width:120px; height:31px; opacity:.35" />{seats}
-            <div id="{I}_pose" class="joint">{legs}{sprites}
+            {stage_back}{stage_open}<div id="{I}_pose" class="joint">{legs}{sprites}{sprite_grip}{effects}
             <div id="{I}_torso" class="joint">
             <div id="{I}_body" class="joint">
               <div id="{I}_armL" class="joint" style="left:{SHOULDER_L[0]}px; top:{SHOULDER_L[1]}px"><div class="limb armsize">
@@ -380,7 +418,7 @@ def character(sc, cid):
                 {''.join(heads)}
               </div></div></div>
             </div>
-            </div></div>
+            </div></div>{stage_close}{stage_front}
           </div></div>'''
 
 
@@ -401,7 +439,9 @@ def sprite_neck(item, side):
     """(x, y, rotation) that moves the head from the rig neck onto the sprite's neck; side -1 = mirrored."""
     k = item['scale']
     x = (item['neck'][0] - item['size'][0] / 2) * k * side
-    y = GROUND_UNITS - (item['ground'] - item['neck'][1]) * k - item.get('lift', 0)
+    # neck already marks the chin's attachment on the body. A separate screen-y
+    # lift detaches a rotated head from its collar (38 rig units for lie_back).
+    y = GROUND_UNITS - (item['ground'] - item['neck'][1]) * k
     return round(x - NECK[0], 2), round(y - NECK[1], 2), item['head_rotation'] * side
 
 
@@ -596,7 +636,7 @@ def cam_values(sc, shot, subj, push=1.0):
 
 def shot(sc, t0, t1, kind, subj):
     x0, y0, k0 = cam_values(sc, kind, subj)
-    x1, y1, k1 = cam_values(sc, kind, subj, 1.05)
+    x1, y1, k1 = cam_values(sc, kind, subj, 1 if CUES else 1.05)
     js.append(f'tl.fromTo("#{sc["id"]}_world", {{ x: {x0}, y: {y0}, scale: {k0} }}, '
               f'{{ x: {x1}, y: {y1}, scale: {k1}, duration: {t_(max(0.2, t1 - t0))}, ease: "none", {L} }}, {t_(t0)});')
     CAM.append((sc['id'], round(t0, 2), kind, subj))
@@ -611,7 +651,7 @@ STAND = {'px': 0, 'py': 0, 'pr': 0, 'ls': 1, 'lx': 1, 'tr': 0, 'fo': 1, 'sx': 1}
 
 
 def pose_spec(spec):
-    return (spec, None) if isinstance(spec, str) else tuple((spec + [None])[:2])
+    return (spec, None) if isinstance(spec, str) else tuple((list(spec) + [None])[:2])
 
 
 def towards(sc, cid, target):
@@ -677,6 +717,15 @@ def apply_sprite(sc, cid, old, new, t, legs):
     if new_item:
         sc.setdefault('sprites', {}).setdefault(cid, set()).add((SCRIPT['cast'][cid]['costume'], new[0]))
         side = sprite_side(sc, cid, *new)
+        if CUES:
+            # Sprite neck/hand coordinates already include mirroring. A previous
+            # partner-facing rig must not mirror its head a second time.
+            js.append(f'tl.set("#{I}_body", {{ scaleX: 1 }}, {t_(t)});')
+        if CUES and new_item.get('hand_r'):
+            hx, hy = new_item['hand_r']
+            hx = (hx - new_item['size'][0] / 2) * new_item['scale'] * side
+            hy = GROUND_UNITS - (new_item['ground'] - hy) * new_item['scale']
+            js.append(f'tl.set("#{I}_sprite_grip", {{ opacity: 1, left: {hx:.3f}, top: {hy:.3f} }}, {t_(t)});')
         x, y, r = sprite_neck(new_item, side)
         js.append(f'tl.set({json.dumps(rig)}, {{ opacity: 0 }}, {t_(t)}); '
                   f'tl.set("#{I}_spr_{new[0]}", {{ opacity: 1, scaleX: {side} }}, {t_(t)}); '
@@ -684,6 +733,8 @@ def apply_sprite(sc, cid, old, new, t, legs):
         # a quick squash-and-settle sells the instant change of drawing
         js.append(f'tl.fromTo("#{I}_pose", {{ scaleY: 0.92, scaleX: 1.05 }}, {{ scaleY: 1, scaleX: 1, duration: 0.25, ease: "back.out(3)", {L} }}, {t_(t)});')
     else:
+        if CUES:
+            js.append(f'tl.set("#{I}_sprite_grip", {{ opacity: 0 }}, {t_(t)});')
         js.append(f'tl.set({json.dumps(rig)}, {{ opacity: 1 }}, {t_(t)}); '
                   f'tl.set("#{I}_headpos", {{ x: 0, y: 0, rotation: 0 }}, {t_(t)});')
 
@@ -706,6 +757,96 @@ CAM_DROP = {'lie_back': 230, 'lie_front': 230, 'sit_ground': 130, 'butt': 130, '
             'crawl': 150, 'pick': 110, 'fall': 170}
 STRONG = {'soc', 'gian', 'khoc'}
 BIG_ACTS = {'shock', 'tremble', 'angry', 'press'}
+
+
+def cue_hand(sc, cid, facing, variant, t):
+    """Two clear contact poses using the existing flat rig, mirrored toward its partner."""
+    I = inst(sc, cid)
+    sc.setdefault('_facing', {})[cid] = facing
+    js.append(f'tl.set("#{I}_body", {{ scaleX: {facing} }}, {t_(t)});')
+    arm(I, 'R', variant, t)
+    js.append(f'tl.set("#{I}_armR", {{ rotation: 0 }}, {t_(t)});')
+
+
+def cue_move(sc, cid, x, t0, t1):
+    I = inst(sc, cid)
+    old = sc.setdefault('_offsets', {}).get(cid, 0)
+    js.append(f'tl.fromTo("#{I}", {{ x: {old:.3f} }}, {{ x: {x:.3f}, duration: {t1-t0:.3f}, ease: "power1.inOut", {L} }}, {t_(t0)});')
+    if abs(x-old) > 5:
+        yoyo(f'#{I}_body', 'y', 0, -2, .09, t0, t1)
+    sc['_offsets'][cid] = x
+
+
+def direct_cue(sc, beat, poses):
+    """Compile one contact, then its consequence. Unsupported staging is explicit."""
+    import math
+    from prop_layer import prop_layout, sized_layout, _image_geometry, HELD_BOX
+    cue, t = beat['_cue'], beat['start']
+    actor = cue.get('actor_id', beat.get('focus') if beat['who'] == 'N' else beat['who'])
+    I = inst(sc, actor)
+    action = cue.get('act')
+    if action == 'fall':
+        prep = t - .5
+        face(I, 'soc', prep)
+        js.append(f'tl.fromTo("#{I}_pose", {{ rotation: 0 }}, {{ rotation: -35, duration: .38, ease: "power2.in", {L} }}, {t_(prep)});')
+        sfx.append(('impact', t, .9))
+        shake(sc, t, amp=8)
+        return
+    if action not in ('press', 'transfer'):
+        return
+    pid = cue['target_prop']
+    before = beat['_before_props'].get(pid, {})
+    donor = before.get('owner')
+    if before.get('placement') != 'held' or donor not in sc['x']:
+        fail('UNSUPPORTED_CONTACT: press/transfer currently needs a prop held by a visible partner; stage it explicitly')
+    receiver = actor if action == 'press' else beat['props'][pid]['owner']
+    if receiver == donor or any(poses[c][0] != 'stand' for c in (donor, receiver)):
+        fail('UNSUPPORTED_CONTACT: use two standing partners at contact')
+    direction = 1 if sc['x'][receiver] > sc['x'][donor] else -1
+    prep = t - .28
+    if action == 'press':
+        cue_hand(sc, donor, direction, 'palm', beat['_source_start'])
+    cue_hand(sc, donor, direction, 'palm', prep)
+    cue_hand(sc, receiver, -direction, 'point' if action == 'press' else 'palm', prep)
+    donor_x = sc['x'][donor] + sc.get('_offsets', {}).get(donor, 0)
+    gx, gy = RIGHT_HAND_GRIP['palm']
+    contact_x = donor_x + direction * (SHOULDER_R[0] + gx) * S
+    contact_y = HIP_Y + (SHOULDER_R[1] + gy) * S
+    reach_x = gx
+    angle = 0
+    if action == 'press':
+        card = SCRIPT['props'][pid]; path = PROP_LIB[card['asset']]
+        layout = PROP_LAYOUTS.get(card['asset']) or sized_layout(path, PROP_SIZES.get(card['asset'], (.12, 'hand')))
+        layout = prop_layout(pid, card, layout)
+        (w, h), bounds = _image_geometry(path)
+        k = min(HELD_BOX[0]/(bounds[2]-bounds[0]), HELD_BOX[1]/(bounds[3]-bounds[1])) * layout['scale']
+        # The real phone screen is in its upper centre, rather than at the image's grip.
+        dx, dy = (w*.5 - w*layout['grip_x'])*k, (h*.48 - h*layout['grip_y'])*k
+        contact_x += direction * dx * S; contact_y += dy * S
+        # Grip is the fist centre. The actual pointing fingertip is farther out
+        # on component_022 (including its 0.66 scale and mirrored image offset).
+        px, py = 72.0, 14.0
+        length = math.hypot(px, py)
+        required_y = (contact_y-HIP_Y)/S - SHOULDER_R[1]
+        if abs(required_y) >= length:
+            fail('UNSUPPORTED_CONTACT: target is outside this hand pose reach')
+        angle = math.asin(required_y/length) - math.atan2(py, px)
+        reach_x = px*math.cos(angle)-py*math.sin(angle)
+        js.append(f'tl.set("#{inst(sc,receiver)}_armR", {{ rotation: {math.degrees(angle):.3f} }}, {t_(prep)});')
+    receiver_x = contact_x + direction * (SHOULDER_R[0] + reach_x) * S
+    cue_move(sc, receiver, receiver_x-sc['x'][receiver], prep, t)
+    if action == 'transfer':
+        arm(inst(sc, donor), 'R', 'hang', t+.16)
+        old_x = sc['_offsets'][receiver]
+        cue_move(sc, receiver, old_x + direction*90, t+.18, t+.5)
+    if action == 'press':
+        sfx.append(('click', t, 1.0))
+        sfx.append(('chime', t+.16, .7))
+        marker = f'{sc["id"]}_contact_{beat["i"]}'
+        sc.setdefault('_contacts', []).append((marker, contact_x, contact_y))
+        js.append(f'tl.fromTo("#{marker}", {{ opacity: 1, scale: 1 }}, {{ opacity: 0, scale: 1, duration: .55, ease: "power1.in", {L} }}, {t_(t)});')
+        arm(inst(sc, receiver), 'R', 'hang', t+.32)
+        js.append(f'tl.set("#{inst(sc,receiver)}_armR", {{ rotation: 0 }}, {t_(t+.32)});')
 
 # ------------------------------------------------------------------ direct every scene
 for n, sc in enumerate(SCENE_ORDER):
@@ -730,6 +871,9 @@ for n, sc in enumerate(SCENE_ORDER):
                   f'tl.set("#{I}_headpos", {{ x: 0, y: 0, rotation: 0 }}, 0);')
         if not CATALOG[SCRIPT['cast'][cid]['costume']]['hides_legs']:
             js.append(f'tl.set("#{I}_legs", {{ scaleY: 1, scaleX: 1 }}, 0);')
+    if sc.get('continues'):
+        # A background change creates new DOM nodes, not a new physical scene.
+        sc['beats'][0]['pose'] = {**SCENE_ORDER[n-1].get('_exit_poses', {}), **(sc['beats'][0].get('pose') or {})}
     for j, b in enumerate(sc['beats']):
         t0, t1 = b['start'], b['end']
         for cid, spec in (b.get('pose') or {}).items():
@@ -747,6 +891,10 @@ for n, sc in enumerate(SCENE_ORDER):
             has_legs = not CATALOG[SCRIPT['cast'][cid]['costume']]['hides_legs']
             apply_pose(sc, cid, pose_values(sc, cid, *poses[cid]), pose_values(sc, cid, *new), t0, has_legs)
             apply_sprite(sc, cid, poses[cid], new, t0, has_legs)
+            if CUES and new[0] == 'run':
+                I = inst(sc, cid)
+                side = sprite_side(sc, cid, *new)
+                js.append(f'tl.fromTo("#{I}", {{ x: {-120*side} }}, {{ x: 0, duration: {max(.3,t1-t0):.3f}, ease: "none", {L} }}, {t_(t0)});')
             poses[cid] = new
         b['_seats'] = {arg for kind, arg in poses.values() if kind == 'sit' and arg}
         # arms are part of a drawn pose body, and lying characters do not wave
@@ -754,7 +902,7 @@ for n, sc in enumerate(SCENE_ORDER):
         speaker = None if b['who'] == 'N' else b['who']
         subj = speaker or b.get('focus') or cast[0]
         for cid, f in b.get('emo', {}).items():
-            face(inst(sc, cid), f, t0)
+            face(inst(sc, cid), f, b.get('_reaction_time', t0))
         acts = b.get('act', [])
         for a in acts:
             I = inst(sc, a[1]) if len(a) > 1 and isinstance(a[1], str) else None
@@ -774,6 +922,8 @@ for n, sc in enumerate(SCENE_ORDER):
             elif a[0] == 'lean':
                 lean(I, t0, t1, sc['x'][a[2]] > sc['x'][a[1]])
             elif a[0] == 'press':
+                if any(s['kind'] == 'door' and s['actor'] == a[1] for s in b.get('stage', [])):
+                    continue
                 others = [c for c in cast if c != a[1]]
                 press(I, t0, t1, not others or sc['x'][a[1]] < WORLD_W / 2)
             elif a[0] == 'look_up':
@@ -783,11 +933,12 @@ for n, sc in enumerate(SCENE_ORDER):
                     sfx.append(('chime', t0 + 0.15 + k * (t1 - t0) / a[1], 1.0))
         if b.get('emo', {}).get(subj) == 'khoc':
             cry(inst(sc, subj), t0, t1)
-        if speaker:
+        if speaker and not b.get('_visual_only'):
             if not any(a[0] in ('tremble', 'angry') and a[1] == speaker for a in acts):
                 talk(inst(sc, speaker), t0, t1)
             lipsync(inst(sc, speaker), b['file'], t0)
-            sfx.append(('click', t0, 0.9))
+            if not CUES:
+                sfx.append(('click', t0, 0.9))
         # camera: rules, never the same shot twice in a row
         strong = b.get('emo', {}).get(subj) in STRONG or any(a[0] in BIG_ACTS for a in acts)
         kind = 'wide' if j == 0 else 'close' if strong else 'medium'
@@ -799,12 +950,24 @@ for n, sc in enumerate(SCENE_ORDER):
         walking = [a for a in acts if a[0] == 'walk_in']
         if walking and kind != 'wide':
             kind, subj = 'wide', subj
+        if CUES:
+            # Contact and prop continuity need both bodies in view.
+            kind = 'wide' if len(cast) > 1 else 'medium'
         end = b['react'][0] if b.get('react') else (sc['beats'][j + 1]['start'] if j + 1 < len(sc['beats']) else sc['end'])
         sc['cam_drop'] = {cid: CAM_DROP.get(kind_, 0) for cid, (kind_, _) in poses.items()}
+        if CUES:
+            # A connected, oversized meme head extends below the lying torso.
+            # Reframe the landing so the head stays inside the story window.
+            sc['cam_drop'] = {cid: 100 if kind_ in ('lie_back', 'lie_front', 'fall') else 0
+                              for cid, (kind_, _) in poses.items()}
         shot(sc, t0 if j else sc['start'], end, kind, subj)
         prev = (kind, subj)
         if any(a[0] in ('shock', 'tremble') for a in acts):
             shake(sc, t0 + 0.05)
+        if b.get('_cue'):
+            direct_cue(sc, b, poses)
+        b['_staging_poses'] = dict(poses)
+        b['_staging_offsets'] = dict(sc.get('_offsets', {}))
         if b.get('react'):
             r0, r1 = b['react']
             who = b['punch']['who']
@@ -815,19 +978,43 @@ for n, sc in enumerate(SCENE_ORDER):
             sfx.append(('whoosh', r0, 0.6))
             if b['punch']['face'] == 'khoc':
                 cry(inst(sc, who), r0, r1)
+    sc['_exit_poses'] = dict(poses)
+
+
+def staging_stand(sc, actor, old, t):
+    has_legs = not CATALOG[SCRIPT['cast'][actor]['costume']]['hides_legs']
+    apply_pose(sc, actor, pose_values(sc, actor, *old), pose_values(sc, actor, 'stand', None), t, has_legs)
+    apply_sprite(sc, actor, old, ('stand', None), t, has_legs)
+
+
+try:
+    render_staging(SCRIPT, SCENE_ORDER, BEATS, PROP_LIB, copy, js, POSE_SPRITES, S, HIP_Y, GROUND_UNITS,
+                   stand_actor=staging_stand)
+except ValueError as error:
+    fail(str(error))
 
 # ------------------------------------------------------------------ page
 sets = []
 for sc in SCENE_ORDER:
     spec = SCRIPT['scenes'][sc['scene']]
-    bg = copy(BACKGROUNDS / f"{spec['bg']}.png", f"{spec['bg']}.png")
+    bg = copy(BACKGROUNDS / f"{sc['background']}.png", f"{sc['background']}.png")
+    sc['engineBg'] = bg
     chars = ''.join(character(sc, cid) for cid in spec['cast'])
     objects=prop_layer(SCRIPT.get('props',{}),sc,PROP_LIB,copy,sizes=PROP_SIZES,
-                       stage={'ground_y': HIP_Y + GROUND_UNITS * S, 'unit': S, 'body_half': 40 * S, 'center': WORLD_W / 2, 'world_w': WORLD_W})
+                       stage={'ground_y': HIP_Y + GROUND_UNITS * S, 'unit': S, 'body_half': 40 * S, 'center': WORLD_W / 2, 'world_w': WORLD_W}, record_boxes=CUES)
+    if CUES:
+        for b in sc['beats']:
+            if not any(a[0]=='ding' for a in b.get('act', [])): continue
+            for pid, (left, top, width, height) in b.get('_prop_boxes', {}).items():
+                rid = f'{sc["id"]}_ring_{b["i"]}_{pid}'
+                rw, rh = max(130,width*1.5), max(110,height*1.25)
+                objects += f'<div id="{rid}" style="position:absolute;left:{left+width/2-rw/2:.3f}px;top:{top+height/2-rh/2:.3f}px;width:{rw:.3f}px;height:{rh:.3f}px;border-left:7px solid #ed6500;border-right:7px solid #ed6500;border-radius:50%;opacity:0"></div>'
+                js.append(f'tl.fromTo("#{rid}", {{ opacity: 1, scale: .8 }}, {{ opacity: .2, scale: 1.15, duration: .3, repeat: 2, {L} }}, {t_(b["start"]+.15)}); tl.set("#{rid}", {{ opacity: 0 }}, {t_(b["start"]+1.05)});')
+    objects += ''.join(f'<div id="{mid}" style="position:absolute;left:{x-20:.3f}px;top:{y-30:.3f}px;width:40px;height:60px;background:rgba(38,201,255,.85);border-radius:5px;opacity:0"></div>' for mid,x,y in sc.get('_contacts', []))
     sets.append(f'''
       <div id="{sc['id']}_set" class="set clip" data-start="{sc['start']:.3f}" data-duration="{sc['end'] - sc['start']:.3f}">
         <div id="{sc['id']}_shake" class="joint"><div id="{sc['id']}_world" class="world">
-          <img class="bg" src="{bg}" alt="" />{chars}{objects}
+          <img class="bg" src="{bg}" alt="" />{''.join(sc.get('_stage_world', []))}{chars}{objects}
         </div></div>
       </div>''')
 caps, audio = [], []
@@ -922,6 +1109,8 @@ for name, body in (('hyperframes.json', {'paths': {'assets': 'assets'}}), ('meta
 (HERE / 'sfx.json').write_text(json.dumps({'duration': D, 'events': [
     {'asset': a, 't': round(t, 3), 'gain': g} for a, t, g in sorted(sfx, key=lambda e: e[1])]}, indent=1), encoding='utf-8')
 (HERE / 'staging.json').write_text(json.dumps({'duration': D, 'scenes': [
-    {'id': s['id'], 'start': round(s['start'], 2), 'end': round(s['end'], 2), 'marks': s['x']} for s in SCENE_ORDER],
-    'camera': CAM, 'beats': [{'index': b['i'], 'start': b['start'], 'end': b['end'], 'duration': b['dur']} for b in BEATS]}, ensure_ascii=False, indent=1), encoding='utf-8')
+    {'id': s['id'], 'start': round(s['start'], 2), 'end': round(s['end'], 2), 'marks': s['x'],
+     'scene': s['scene'], 'location': s['location'], 'engineBg': s['engineBg']} for s in SCENE_ORDER],
+    'camera': CAM, 'beats': [{'index': b['i'], 'start': b['start'], 'end': b['end'], 'duration': b['dur']} for b in BEATS],
+    **({'compiler_version': CUE_VERSION, 'visual_beats': [{k:v for k,v in b.items() if k != '_seats' and not k.startswith('_staging_')} for b in VISUAL_BEATS]} if CUES else {})}, ensure_ascii=False, indent=1), encoding='utf-8')
 print(f'{len(BEATS)} beats, {len(SCENE_ORDER)} scenes, {D:.1f} s, {len(CAM)} shots, {len(sfx)} sfx, {len(js)} timeline calls')

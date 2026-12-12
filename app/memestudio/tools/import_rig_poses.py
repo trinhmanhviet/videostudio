@@ -35,7 +35,8 @@ SHEETS: dict[str, dict] = {
         'crawl': {'neck': (0.81, 0.07), 'rotation': 15},
         'butt': {'neck': (0.86, 0.08), 'rotation': 35},
         'lie_front': {'neck': (0.6, 0.32), 'rotation': 90, 'face': False, 'lift': 24, 'stub': False},
-        'lie_back': {'neck': (0.04, 0.5), 'rotation': -90, 'lift': 38, 'stub': False},
+        # Seat the chin over the shoulder so it covers the white neck fragment.
+        'lie_back': {'neck': (0.25, 0.5), 'rotation': -90, 'stub': False},
         'sit': {'neck': (0.5, 0.04), 'seat': (0.3, 0.6)},
         'sit_ground': {'neck': (0.5, 0.04)},
         'pick': {'neck': (0.88, 0.2), 'rotation': 60},
@@ -89,7 +90,7 @@ def head_placement(item):
     k = item['scale']
     w, _ = item['size']
     nx, ny = item['neck']
-    return ((nx - w / 2) * k, GROUND_UNITS - (item['ground'] - ny) * k - item.get('lift', 0))
+    return ((nx - w / 2) * k, GROUND_UNITS - (item['ground'] - ny) * k)
 
 
 def preview(costume, items):

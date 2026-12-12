@@ -74,6 +74,52 @@ class PropSizeTests(unittest.TestCase):
 
 
 class PoseSpriteCatalogTests(unittest.TestCase):
+    def test_lying_head_covers_the_drawn_neck_stub(self):
+        import math
+        import numpy as np
+        from PIL import Image
+        rig = MS / 'assets/rig'
+        head = np.asarray(Image.open(rig/'faces/head_base.png').convert('RGBA'))[:, :, 3]
+        items = json.loads((rig/'poses/poses.json').read_text(encoding='utf8'))['items']
+        for item in items:
+            if item['pose'] != 'lie_back': continue
+            with self.subTest(costume=item['costume']):
+                body = np.asarray(Image.open(rig/'poses'/item['file']).convert('RGBA'))
+                stub = (body[:, :, 3] > 128) & (body[:, :, :3].min(axis=2) > 220)
+                stub[:, int(body.shape[1]*.25):] = False
+                yy, xx = np.nonzero(stub)
+                dx, dy = (xx-item['neck'][0])*item['scale'], (yy-item['neck'][1])*item['scale']
+                r = math.radians(item['head_rotation']); c, s = math.cos(r), math.sin(r)
+                hx = np.rint((c*dx+s*dy)/.6372+86.5).astype(int)
+                hy = np.rint((-s*dx+c*dy)/.6372+143).astype(int)
+                valid = (hx>=0)&(hx<head.shape[1])&(hy>=0)&(hy<head.shape[0])
+                covered = np.zeros(len(xx), dtype=bool)
+                covered[valid] = head[hy[valid], hx[valid]] > 128
+                self.assertGreater(float(covered.mean()), .99, 'White neck fragment protrudes past the assembled head')
+
+    def test_head_pivot_meets_sprite_neck_in_both_directions(self):
+        import ast
+        import math
+        source = (MS / 'engine/make_episode.py').read_text(encoding='utf8')
+        fn = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == 'sprite_neck')
+        scope = {'GROUND_UNITS': 52.6, 'NECK': (3, -52)}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), '<sprite-neck>', 'exec'), scope)
+        preview_source = ast.parse((MS / 'tools/import_rig_poses.py').read_text(encoding='utf8'))
+        preview_fn = next(n for n in preview_source.body if isinstance(n, ast.FunctionDef) and n.name == 'head_placement')
+        exec(compile(ast.Module(body=[preview_fn], type_ignores=[]), '<preview-neck>', 'exec'), scope)
+        items = json.loads((MS / 'assets/rig/poses/poses.json').read_text(encoding='utf8'))['items']
+        for item in items:
+            for side in (-1, 1):
+                with self.subTest(costume=item['costume'], pose=item['pose'], side=side):
+                    dx, dy, _ = scope['sprite_neck'](item, side)
+                    neck_x = (item['neck'][0] - item['size'][0]/2)*item['scale']*side
+                    neck_y = 52.6 - (item['ground'] - item['neck'][1])*item['scale']
+                    # The chin pivot must meet the collar, not merely sit near a
+                    # nontransparent pixel somewhere on the unassembled body.
+                    self.assertLess(math.hypot(3+dx-neck_x, -52+dy-neck_y), .02)
+                    preview_x, preview_y = scope['head_placement'](item)
+                    self.assertLess(math.hypot(preview_x*side-neck_x, preview_y-neck_y), .02)
+
     def test_every_drawn_pose_exists_and_its_neck_sits_on_the_drawing(self):
         catalog = json.loads((MS / 'assets/rig/poses/poses.json').read_text(encoding='utf-8'))
         from PIL import Image

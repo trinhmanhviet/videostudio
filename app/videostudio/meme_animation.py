@@ -135,6 +135,7 @@ def speech(pipeline, job, check):
     for flag in ('captions_enabled', 'sfx_enabled'):
         data[flag] = job['request'].get(flag, True)
     _save(ep / 'script.json', data)
+    _save(ep / 'visual-source.json', data)
     rawjob = copy.deepcopy(job); rawjob['request']['pitch'] = 0
     revision = ep / 'raw-voice'; revision.mkdir(exist_ok=True)
     migration = job['checkpoints']['script'].get('migration',{})
@@ -185,8 +186,8 @@ def speech(pipeline, job, check):
                                'duration': row['duration'], 'who': row['who']})
         _silence(output, max(0, round(seconds*48000)-cursor))
     part.replace(path)
-    files = [p for p in ep.rglob('*') if p.name not in ('render-receipt.json', 'sfx.wav')]
-    assets = raw.get('assets', []) + [asset(p) for p in files if p.is_file() and p.suffix not in ('.log', '.part')] + [asset(path)]
+    files = [p for p in ep.rglob('*') if p.name!='sfx.wav' and (p.suffix in ('.wav','.id') or p.name=='voice.json' or p.name.endswith('.processing.json'))]
+    assets = raw.get('assets', []) + [asset(p) for p in files if p.is_file()] + [asset(path)]
     result={'path': str(path), 'duration_seconds': seconds, 'utterances': utterances, 'scenes': utterances,
             'final_narration': job['checkpoints']['script']['narration'], 'duration_attempts': 1,
             'meme_engine': 'hyperframes', 'speed': speed, 'pitch': pitch,
@@ -199,12 +200,25 @@ def speech(pipeline, job, check):
 
 def images(pipeline, job, check):
     check(); ep = episode(job)
+    from .meme_director import direct, review
+    from .meme_auto_assets import ensure_props
+    source=_load(ep/'visual-source.json') or _load(ep/'script.json')
+    if not source:raise PermanentError('Animation source missing; resume speech')
+    if not (ep/'visual-source.json').exists():_save(ep/'visual-source.json',source)
+    voices=_load(ep/'voice.json')
+    data=direct(pipeline,job,source,check,voices)
+    data=ensure_props(pipeline,job,data,check)
+    _save(ep/'script.json',data)
+    command([sys.executable,'-I',MS/'engine/make_episode.py',ep],check,ep/'build.log')
+    _,visual_review=review(pipeline,job,data,check,voices)
     files = [p for p in (ep / 'assets').rglob('*') if p.is_file() and p.suffix.lower() in ('.png', '.jpg', '.ttf', '.js')]
+    files += [ep/name for name in ('script.json','index.html','staging.json','visual-source.json')]
     if not files or not (ep / 'index.html').is_file():
         raise PermanentError('Animation composition missing; resume from speech')
     _log(pipeline, job, 'images', 'Đã chuẩn bị tạo hình, trang phục và nền riêng cho video; không gọi Flow.')
     return {'image_provider': 'meme_assets', 'scenes': [], 'meme_engine': 'hyperframes',
-            'visual_qa_required': False, 'visual_qa_status': 'not_applicable', 'assets': [asset(p) for p in files]}
+            'visual_qa_required': True, 'visual_qa_status': visual_review['status'],
+            'visual_review':visual_review,'assets': [asset(p) for p in files]}
 
 
 def music(pipeline, job, check):
@@ -271,9 +285,11 @@ def verify(pipeline, job, check):
     path = job['checkpoints']['render']['video']; seconds = job['checkpoints']['speech']['duration_seconds']
     check(); result = verify_media(path, seconds, pipeline.ffprobe)
     run([pipeline.ffmpeg, '-v', 'error', '-i', path, '-f', 'null', '-'], check, timeout=max(900, seconds*3))
+    review=job['checkpoints'].get('images',{}).get('visual_review',{})
     result.update(audio_quality=audio_report(path, check, pipeline.ffmpeg), full_video_decode_ok=True,
-                  semantic_viewing_performed=False, renderer=VERSION,
-                  visual_quality={'status': 'not_applicable', 'reason': 'pre-approved animation rig assets'})
+                  semantic_viewing_performed=review.get('status') in ('checked','needs_review'), renderer=VERSION,
+                  human_quality_verified=False,
+                  visual_quality=review or {'status':'not_checked','reason':'Legacy render has no pixel review receipt'})
     if result.get('verified') is True and job['checkpoints']['script'].get('comedy'):
         from .comedy_memory import record
         comedy = job['checkpoints']['script']['comedy']

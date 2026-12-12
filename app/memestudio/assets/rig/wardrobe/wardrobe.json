@@ -2028,6 +2028,139 @@
      "rotation": -1.55
     }
    }
+  },
+  {
+   "id": "rau_quai_non_edit_c4a5a4e9a9704fbdac6eeab03acd3fd6",
+   "kind": "face",
+   "file": "custom/rau_quai_non_edit_c4a5a4e9a9704fbdac6eeab03acd3fd6.png",
+   "size": [
+    379,
+    267
+   ],
+   "frame": "head",
+   "sheet": "sheet_A3_do_deo_mat.png",
+   "per_face": {
+    "noi": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      99.0,
+      105.5
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "lo": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      103.0,
+      108.5
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "gian": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      99.5,
+      107.0
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "soc": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      99.0,
+      115.0
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "khoc": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      97.5,
+      108.0
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "buon": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      99.5,
+      111.5
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "cuoi": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      99.5,
+      104.0
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "cuoi_deu": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      97.0,
+      104.5
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "ngap": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      102.0,
+      111.0
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    },
+    "chu_moi": {
+     "anchor": [
+      189.5,
+      133.5
+     ],
+     "at": [
+      103.0,
+      106.5
+     ],
+     "scale": 0.36412,
+     "rotation": 0
+    }
+   }
   }
  ]
 }

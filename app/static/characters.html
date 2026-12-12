@@ -691,6 +691,7 @@
     let isTalking = false;
     let talkInterval = null;
     let stageZoom = 1.0;
+    let accessoryUploadInFlight = false;
 
     // Constants identical to make_episode.py
     const HEAD_SCALE = 0.6372;
@@ -893,27 +894,35 @@
             <div class="acc-body">
               <div class="slider-row">
                 <span>Dịch X</span>
-                <input type="range" min="-150" max="150" step="0.5" value="${off.dx || 0}" oninput="updateAccOffset(${idx}, 'dx', this.value)">
-                <span class="val-box">${off.dx || 0} px</span>
+                <input id="accRange_${idx}_dx" type="range" min="-150" max="150" step="0.5" value="${off.dx || 0}" oninput="updateAccOffset(${idx}, 'dx', this.value)">
+                <span id="accVal_${idx}_dx" class="val-box">${off.dx || 0} px</span>
               </div>
               <div class="slider-row">
                 <span>Dịch Y</span>
-                <input type="range" min="-150" max="150" step="0.5" value="${off.dy || 0}" oninput="updateAccOffset(${idx}, 'dy', this.value)">
-                <span class="val-box">${off.dy || 0} px</span>
+                <input id="accRange_${idx}_dy" type="range" min="-150" max="150" step="0.5" value="${off.dy || 0}" oninput="updateAccOffset(${idx}, 'dy', this.value)">
+                <span id="accVal_${idx}_dy" class="val-box">${off.dy || 0} px</span>
               </div>
               <div class="slider-row">
                 <span>Phóng to</span>
-                <input type="range" min="0.3" max="2.5" step="0.01" value="${off.scale || 1.0}" oninput="updateAccOffset(${idx}, 'scale', this.value)">
-                <span class="val-box">${parseFloat(off.scale || 1.0).toFixed(2)}x</span>
+                <input id="accRange_${idx}_scale" type="range" min="0.3" max="2.5" step="0.01" value="${off.scale || 1.0}" oninput="updateAccOffset(${idx}, 'scale', this.value)">
+                <span id="accVal_${idx}_scale" class="val-box">${parseFloat(off.scale || 1.0).toFixed(2)}x</span>
               </div>
               <div class="slider-row">
                 <span>Góc xoay</span>
-                <input type="range" min="-180" max="180" step="1" value="${off.rotation || 0}" oninput="updateAccOffset(${idx}, 'rotation', this.value)">
-                <span class="val-box">${off.rotation || 0}&deg;</span>
+                <input id="accRange_${idx}_rotation" type="range" min="-180" max="180" step="1" value="${off.rotation || 0}" oninput="updateAccOffset(${idx}, 'rotation', this.value)">
+                <span id="accVal_${idx}_rotation" class="val-box">${off.rotation || 0}&deg;</span>
               </div>
               <div style="display:flex;justify-content:flex-end;margin-top:6px;">
                 <button type="button" class="acc-btn-mini" onclick="resetAccOffset(${idx})">Đặt lại chuẩn</button>
               </div>
+              ${item ? `
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                  <a class="btn secondary" href="/api/characters/accessories/${encodeURIComponent(aid)}/image" download>Tải PNG để sửa</a>
+                  <button type="button" class="btn secondary" onclick="this.nextElementSibling.click()">Nạp PNG đã sửa</button>
+                  <input type="file" accept="image/png,.png" hidden onchange="uploadAccImage(${idx}, this.files[0]); this.value = ''">
+                </div>
+                <p class="muted" style="font-size:11.5px;margin:8px 0 0;">Tải PNG rồi sửa trong Paint. Giữ nền trong suốt và khung ${item.size[0]} × ${item.size[1]} pixel, tối đa 10 MB. Nạp ảnh tạo một phụ kiện mới, giữ ảnh gốc. Sau đó bấm <b>Lưu nhân vật</b> để dùng cho video mới.</p>
+              ` : ''}
             </div>
           ` : ''}
         `;
@@ -946,13 +955,39 @@
       renderPuppet();
     };
 
+    function formatAccOffsetValue(key, val) {
+      const num = parseFloat(val);
+      if (key === 'scale') return `${(Number.isFinite(num) ? num : 1.0).toFixed(2)}x`;
+      if (key === 'rotation') return `${Number.isFinite(num) ? num : 0}°`;
+      return `${Number.isFinite(num) ? num : 0} px`;
+    }
+
+    function syncAccOffsetControls(idx, skipRangeKey = null) {
+      const acc = currentChar && currentChar.acc[idx];
+      if (!acc) return;
+      const off = typeof acc === 'string'
+        ? { dx: 0, dy: 0, scale: 1.0, rotation: 0, ...((currentChar.acc_offsets || {})[acc] || {}) }
+        : acc;
+      for (const [key, fallback] of [['dx', 0], ['dy', 0], ['scale', 1.0], ['rotation', 0]]) {
+        const value = off[key] ?? fallback;
+        const valEl = $(`#accVal_${idx}_${key}`);
+        if (valEl) valEl.textContent = formatAccOffsetValue(key, value);
+        if (key !== skipRangeKey) {
+          const rangeEl = $(`#accRange_${idx}_${key}`);
+          if (rangeEl) rangeEl.value = String(value);
+        }
+      }
+    }
+
     window.updateAccOffset = function(idx, key, val) {
       if (!currentChar.acc[idx]) return;
       if (typeof currentChar.acc[idx] === 'string') {
-        currentChar.acc[idx] = { id: currentChar.acc[idx], dx: 0, dy: 0, scale: 1.0, rotation: 0 };
+        const aid = currentChar.acc[idx];
+        const legacy = (currentChar.acc_offsets || {})[aid] || {};
+        currentChar.acc[idx] = { dx: 0, dy: 0, scale: 1.0, rotation: 0, ...legacy, id: aid };
       }
       currentChar.acc[idx][key] = parseFloat(val);
-      renderAccStack();
+      syncAccOffsetControls(idx, key);
       renderPuppet();
     };
 
@@ -962,6 +997,46 @@
       currentChar.acc[idx] = { id: aid, dx: 0, dy: 0, scale: 1.0, rotation: 0 };
       renderAccStack();
       renderPuppet();
+    };
+
+    window.uploadAccImage = async function(idx, file) {
+      if (!file || !currentChar || accessoryUploadInFlight) return;
+      if (file.size > 10 * 1024 * 1024) {
+        showToast('PNG vượt quá giới hạn 10 MB', true);
+        return;
+      }
+      const draft = currentChar;
+      const acc = draft.acc[idx];
+      if (!acc) return;
+      const aid = typeof acc === 'string' ? acc : acc.id;
+      accessoryUploadInFlight = true;
+      $('#btnSaveChar').disabled = true;
+      try {
+        const res = await fetch(`/api/characters/accessories/${encodeURIComponent(aid)}/image`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/png' },
+          body: await file.arrayBuffer()
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Không thể nạp PNG');
+        catalog.accessories.push(data.accessory);
+        // A character switch or stack change during upload must not change another item.
+        if (currentChar !== draft || draft.acc[idx] !== acc) {
+          showToast('PNG đã có trong kho phụ kiện. Chọn lại từ Thêm món để sử dụng.');
+          return;
+        }
+        const off = typeof acc === 'string' ? (draft.acc_offsets || {})[aid] || {} : acc;
+        draft.acc[idx] = { ...off, id: data.accessory.id };
+        selectedAccIndex = idx;
+        renderAccStack();
+        renderPuppet();
+        showToast('Ảnh mới đã nạp, bấm Lưu nhân vật');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        accessoryUploadInFlight = false;
+        $('#btnSaveChar').disabled = false;
+      }
     };
 
     // Costume sliders
@@ -1030,8 +1105,8 @@
       }
       currentChar.acc[selectedAccIndex].dx = Math.round((initialItemDx + deltaX) * 2) / 2;
       currentChar.acc[selectedAccIndex].dy = Math.round((initialItemDy + deltaY) * 2) / 2;
+      syncAccOffsetControls(selectedAccIndex);
       renderPuppet();
-      renderAccStack();
     });
 
     window.addEventListener('mouseup', () => { isDragging = false; });

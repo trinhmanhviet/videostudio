@@ -461,6 +461,11 @@ Có thể dùng pause_before/pause_after/reaction_seconds từ0 đến2 giây đ
 không gắn cùng một khoảng nghỉ cho mọi câu. Giọng TTS được chọn chung, engine chưa có điều khiển diễn xuất giọng theo vai.
 Không đổi tên/tạo hình. act là MẢNG CÁC MẢNG: gesture/angry/shock/tremble/press/look_up/walk_in lấy 1 vai,
 point/lean lấy 2 vai, ding lấy số1-6. Đạo cụ chỉ đổi trạng thái khi hành động đã kể/thể hiện ở sự kiện đó.
+Hiệu ứng có sẵn: {json.dumps(sorted(catalog.effects),ensure_ascii=False)}. Khi lời thật sự có lửa/khói/nước,
+ghi fx:[{{"kind":"ID hiệu ứng trong danh mục","actor":"ID vai trong cảnh",
+"anchor":"hips|mouth|head|ground|background","at":0.25}}]. at là phần0..1 của lời đọc trong beat;
+tool tự gắn hiệu ứng vào nhân vật và đặt đúng timeline, không vẽ lại cảnh. Lặp fx ở beat sau nếu vẫn còn hiệu ứng.
+Chỉ dùng hình đạo cụ/nền đã có trong danh mục; không dùng tên đồ sai loại để giả có asset.
 Setup phải được gieo trước callback/payoff; các vai có động cơ và phong cách đối thoại riêng.'''
         def writer(raw):
             if not isinstance(raw, dict) or type(raw.get('part')) is not int or raw['part'] != index+1:raise MemeScriptError('Wrong writing part')

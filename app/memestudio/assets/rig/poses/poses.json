@@ -98,14 +98,14 @@
     94
    ],
    "neck": [
-    11.4,
+    71.5,
     47.0
    ],
    "ground": 89,
    "scale": 0.46,
    "head_rotation": -90,
    "face": true,
-   "lift": 38,
+   "lift": 0,
    "seat": null
   },
   {
@@ -204,7 +204,11 @@
    "head_rotation": 8,
    "face": true,
    "lift": 0,
-   "seat": null
+   "seat": null,
+   "hand_r": [
+    259,
+    90
+   ]
   },
   {
    "costume": "ao_ba_lo_trang",
@@ -291,14 +295,14 @@
     94
    ],
    "neck": [
-    11.4,
+    71.5,
     47.0
    ],
    "ground": 88,
    "scale": 0.46,
    "head_rotation": -90,
    "face": true,
-   "lift": 38,
+   "lift": 0,
    "seat": null
   },
   {
@@ -397,7 +401,11 @@
    "head_rotation": 8,
    "face": true,
    "lift": 0,
-   "seat": null
+   "seat": null,
+   "hand_r": [
+    253,
+    85
+   ]
   },
   {
    "costume": "ao_phong_xanh",
@@ -484,14 +492,14 @@
     98
    ],
    "neck": [
-    11.4,
+    71.0,
     49.0
    ],
    "ground": 93,
    "scale": 0.46,
    "head_rotation": -90,
    "face": true,
-   "lift": 38,
+   "lift": 0,
    "seat": null
   },
   {
@@ -590,7 +598,11 @@
    "head_rotation": 8,
    "face": true,
    "lift": 0,
-   "seat": null
+   "seat": null,
+   "hand_r": [
+    256,
+    82
+   ]
   },
   {
    "costume": "blouse_bac_si",
@@ -677,14 +689,14 @@
     102
    ],
    "neck": [
-    11.6,
+    72.5,
     51.0
    ],
    "ground": 96,
    "scale": 0.46,
    "head_rotation": -90,
    "face": true,
-   "lift": 38,
+   "lift": 0,
    "seat": null
   },
   {
@@ -870,14 +882,14 @@
     94
    ],
    "neck": [
-    11.7,
+    73.0,
     47.0
    ],
    "ground": 88,
    "scale": 0.46,
    "head_rotation": -90,
    "face": true,
-   "lift": 38,
+   "lift": 0,
    "seat": null
   },
   {
@@ -976,7 +988,11 @@
    "head_rotation": 8,
    "face": true,
    "lift": 0,
-   "seat": null
+   "seat": null,
+   "hand_r": [
+    258,
+    84
+   ]
   }
  ]
 }

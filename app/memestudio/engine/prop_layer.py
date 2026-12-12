@@ -159,7 +159,7 @@ def validate(script, library):
     return errors
 
 
-def layer(definitions, scene, library, copy, owner=None, asset_layouts=None, sizes=None, stage=None):
+def layer(definitions, scene, library, copy, owner=None, asset_layouts=None, sizes=None, stage=None, record_boxes=False):
     """Held props for one owner (inside the hand), or the world layer (owner None).
 
     With sizes and stage (make_episode), world objects stand on the floor at real size next to the
@@ -174,7 +174,8 @@ def layer(definitions, scene, library, copy, owner=None, asset_layouts=None, siz
         visible = []
         for pid, state in states.items():
             asset = definitions.get(pid, {}).get('asset')
-            if asset not in library or pid in beat.get('_seats', ()):
+            if (asset not in library or pid in beat.get('_seats', ())
+                    or pid in beat.get('_staging_props', ())):
                 continue
             grounded = stage is not None and sizes.get(asset, (0, ''))[1] == 'ground' and state['placement'] == 'held'
             if owner is None:
@@ -190,13 +191,18 @@ def layer(definitions, scene, library, copy, owner=None, asset_layouts=None, siz
         for number, (pid, asset, state) in enumerate(visible):
             card = definitions[pid]
             src_path = library[asset]
-            if owner is None and stage is not None and asset in sizes:
+            if owner is None and stage is not None and (asset in sizes or record_boxes):
+                size = sizes.get(asset, (.18, 'hand'))
+                if record_boxes and isinstance(card.get('layout'), dict):
+                    # Cue compiler honours explicit staging scale for important
+                    # world props too; legacy real-size placement stays unchanged.
+                    size = (size[0] * card['layout'].get('scale', 1), size[1])
                 near = state.get('near') or state.get('owner')
-                width = _ground_position(src_path, sizes[asset], 0, stage)[1]
+                width = _ground_position(src_path, size, 0, stage)[1]
                 anchor = scene['x'][near] if near in scene.get('x', {}) else stage['center']
                 x_center = _free_slot(anchor, width, taken, stage)
                 taken.append((x_center - width / 2 - 6, x_center + width / 2 + 6))
-                position = _ground_position(src_path, sizes[asset], x_center, stage)[0]
+                position = _ground_position(src_path, size, x_center, stage)[0]
             else:
                 asset_layout = (asset_layouts or {}).get(asset) if owner is not None else None
                 if owner is not None and asset_layout is None and asset in sizes:
@@ -204,6 +210,9 @@ def layer(definitions, scene, library, copy, owner=None, asset_layouts=None, siz
                 position = _image_position(src_path, prop_layout(pid, card, asset_layout), owner, number)
             if position is None:
                 continue
+            if record_boxes:
+                values = [float(x) for x in re.findall(r':([-\d.]+)px', position)]
+                beat.setdefault('_prop_boxes', {})[pid] = values
             src = copy(src_path, 'prop_' + asset + '.png')
             label = escape(card['label'])
             html.append(

@@ -40,7 +40,7 @@ class AnimationPipelineTests(unittest.TestCase):
   source['title']=['<script>TEST</script>','KHÔNG CHẠY CODE'];source['narrator_voice']='test';source['speed']=1.15
   for c in source['cast'].values():c['voice']='test'
   job={'id':'123e4567-e89b-42d3-a456-426614174000','output':str(Path(folder)/'output'),'request':{'idea':'test','voice_id':'test','pitch':0,'duration_seconds':45,'workflow_mode':'meme','meme_engine':'hyperframes'},'checkpoints':{'script':{'animation_script':source,'meme_engine':'hyperframes','narration':' '.join(b['text'] for b in source['beats']),'scenes':[{'scene_id':f'meme-{i:04}','narration':b['text'],'narration_lines':[b['text']]} for i,b in enumerate(source['beats'])]}}}
-  Path(job['output']).mkdir();pipeline=SimpleNamespace(ffmpeg='ffmpeg',ffprobe='ffprobe',store=Mock(),voices=Mock(),comfy_asset=Mock(side_effect=AssertionError('No model at render/music')))
+  Path(job['output']).mkdir();pipeline=SimpleNamespace(ffmpeg='ffmpeg',ffprobe='ffprobe',store=Mock(),voices=Mock(),llm_json=Mock(return_value={'changes':[],'notes':[]}),comfy_asset=Mock(side_effect=AssertionError('No model at render/music')))
   pipeline.voices.selected.return_value={'id':'test','kind':'preset'}
   def raw(j,check,revision):
    revision.mkdir(exist_ok=True);rows=[];assets=[]

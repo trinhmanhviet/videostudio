@@ -881,8 +881,8 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
     @app.get('/api/characters')
     def get_characters():
         from .character_store import load_roster
-        wardrobe_path = ROOT / 'memestudio' / 'assets' / 'rig' / 'wardrobe' / 'wardrobe.json'
-        wardrobe_data = json.loads(wardrobe_path.read_text(encoding='utf-8')) if wardrobe_path.is_file() else {'items': []}
+        from .wardrobe_variants import load_wardrobe
+        wardrobe_data = load_wardrobe()
         faces_path = ROOT / 'memestudio' / 'assets' / 'rig' / 'faces' / 'faces.json'
         faces_data = json.loads(faces_path.read_text(encoding='utf-8')) if faces_path.is_file() else {}
         return {
@@ -897,6 +897,34 @@ def create_app(store=None,pipeline=None,worker_enabled=True):
                 'voices': voices.catalog().get('voices', []) if hasattr(voices, 'catalog') else []
             }
         }
+
+    @app.get('/api/characters/accessories/{asset_id}/image')
+    def download_character_accessory(asset_id: str):
+        from .wardrobe_variants import accessory_image
+        try:
+            item, path = accessory_image(asset_id)
+        except KeyError as error:
+            raise HTTPException(404, 'Không tìm thấy phụ kiện') from error
+        return FileResponse(path, media_type='image/png', filename=f'{item["id"]}.png')
+
+    @app.post('/api/characters/accessories/{asset_id}/image')
+    async def upload_character_accessory(asset_id: str, request: Request):
+        from .wardrobe_variants import MAX_IMAGE_BYTES, save_accessory_variant
+        same_origin(request)
+        if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'image/png':
+            raise HTTPException(415, 'Chỉ nhận ảnh PNG')
+        image_bytes = bytearray()
+        async for chunk in request.stream():
+            if len(image_bytes) + len(chunk) > MAX_IMAGE_BYTES:
+                raise HTTPException(413, 'PNG vượt quá giới hạn 10 MB')
+            image_bytes.extend(chunk)
+        try:
+            item = save_accessory_variant(asset_id, bytes(image_bytes))
+        except KeyError as error:
+            raise HTTPException(404, 'Không tìm thấy phụ kiện') from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        return {'ok': True, 'accessory': item}
 
     @app.post('/api/characters')
     async def save_character(request: Request):

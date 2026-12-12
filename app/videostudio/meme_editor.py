@@ -262,15 +262,52 @@ def save_prop_asset(prop_id: str, image_bytes: bytes, label: str | None = None) 
     all_white_corners = all(c[0] > 240 and c[1] > 240 and c[2] > 240 and c[3] > 200 for c in corners)
 
     if all_white_corners:
-        datas = im.getdata()
-        new_data = []
-        for pixel in datas:
-            # Change white / near white background to transparent
-            if pixel[0] > 242 and pixel[1] > 242 and pixel[2] > 242:
-                new_data.append((255, 255, 255, 0))
-            else:
-                new_data.append(pixel)
-        im.putdata(new_data)
+        from collections import deque
+
+        px = im.load()
+        visited = bytearray(w * h)
+        queue = deque()
+
+        def _is_near_white(x: int, y: int) -> bool:
+            r, g, b, a = px[x, y]
+            return r > 242 and g > 242 and b > 242 and a > 0
+
+        for x in range(w):
+            for y in (0, h - 1):
+                idx = y * w + x
+                if not visited[idx] and _is_near_white(x, y):
+                    visited[idx] = 1
+                    queue.append((x, y))
+        for y in range(1, h - 1):
+            for x in (0, w - 1):
+                idx = y * w + x
+                if not visited[idx] and _is_near_white(x, y):
+                    visited[idx] = 1
+                    queue.append((x, y))
+
+        while queue:
+            x, y = queue.popleft()
+            px[x, y] = (255, 255, 255, 0)
+            if x > 0:
+                idx = y * w + (x - 1)
+                if not visited[idx] and _is_near_white(x - 1, y):
+                    visited[idx] = 1
+                    queue.append((x - 1, y))
+            if x + 1 < w:
+                idx = y * w + (x + 1)
+                if not visited[idx] and _is_near_white(x + 1, y):
+                    visited[idx] = 1
+                    queue.append((x + 1, y))
+            if y > 0:
+                idx = (y - 1) * w + x
+                if not visited[idx] and _is_near_white(x, y - 1):
+                    visited[idx] = 1
+                    queue.append((x, y - 1))
+            if y + 1 < h:
+                idx = (y + 1) * w + x
+                if not visited[idx] and _is_near_white(x, y + 1):
+                    visited[idx] = 1
+                    queue.append((x, y + 1))
 
     # Resize/fit into square 512x512 max while preserving aspect ratio
     max_dim = 512
