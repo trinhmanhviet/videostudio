@@ -209,6 +209,7 @@ class AgyCliEngine:
         vs_mcp: assistant_readonly_mcp.ReadonlyVideoStudioMcp | None = None,
         stream_runner: Callable[[list[str], Path, dict[str, str], threading.Event], tuple[int, Iterator[str]]] | None = None,
         auth: assistant_auth.AssistantAuth | None = None,
+        sandbox_refresher: Callable[[], dict] | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.ast_store = ast_store
@@ -218,6 +219,7 @@ class AgyCliEngine:
         self.vs_mcp = vs_mcp
         self._custom_stream_runner = stream_runner
         self.auth = auth
+        self._sandbox_refresher = sandbox_refresher
         self._lock = threading.Lock()
         self._active_cancels: dict[str, threading.Event] = {}
         self._active_procs: dict[str, subprocess.Popen] = {}
@@ -595,6 +597,11 @@ class AgyCliEngine:
         )
 
         try:
+            if conv.get("mode") == "production" and self._sandbox_refresher is not None:
+                refreshed = self._sandbox_refresher()
+                if not refreshed.get("enforced"):
+                    reason = refreshed.get("reason") or "Sandbox chưa có kiểm định hợp lệ."
+                    raise RuntimeError(f"Sandbox chưa có kiểm định hợp lệ sau khi cập nhật agy.exe: {reason}")
             ws_preview, _ = self.prepare_invocation(
                 conversation_id=conversation_id,
                 prompt=prompt,
@@ -843,6 +850,20 @@ def create_daemon_app(
         agy_path=agy_path,
         probe_runner=sandbox_probe_runner,
     )
+    sandbox_lock = threading.Lock()
+
+    def refresh_sandbox_state() -> dict:
+        with sandbox_lock:
+            updated = assistant_sandbox.verify_sandbox_isolation(
+                data_dir=data_dir,
+                agy_path=agy_path,
+                probe_runner=sandbox_probe_runner,
+            )
+            sandbox_state.clear()
+            sandbox_state.update(updated)
+            app.state.sandbox_state = sandbox_state
+            return dict(sandbox_state)
+
     vs_mcp = assistant_readonly_mcp.ReadonlyVideoStudioMcp(vs_store=vs_store, ast_store=ast_store)
     engine = AgyCliEngine(
         data_dir=data_dir,
@@ -853,6 +874,7 @@ def create_daemon_app(
         vs_mcp=vs_mcp,
         stream_runner=stream_runner,
         auth=auth,
+        sandbox_refresher=refresh_sandbox_state,
     )
 
     app = FastAPI(title="VideoStudio Antigravity Assistant Daemon", version="2.0.0-mvp2")
@@ -896,7 +918,7 @@ def create_daemon_app(
         body = await request.json() if await request.body() else {}
         mode=body.get('mode','readonly')
         if mode not in ('readonly','production'):raise HTTPException(422,'Chế độ không hợp lệ')
-        if mode=='production' and not sandbox_state.get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định; hiện chỉ cho phép đọc')
+        if mode=='production' and not refresh_sandbox_state().get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định; hiện chỉ cho phép đọc')
         conv = ast_store.create_conversation(
             title=body.get("title") or "Cuộc trò chuyện mới",
             model=body.get("model") or "",
@@ -918,7 +940,7 @@ def create_daemon_app(
         body = await request.json()
         if any(k in body for k in ('mode','scoped_job_id')) and engine.is_running(conv_id):
             raise HTTPException(409,'Dừng lượt đang chạy trước khi đổi chế độ hoặc phạm vi')
-        if body.get('mode')=='production' and not sandbox_state.get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định')
+        if body.get('mode')=='production' and not refresh_sandbox_state().get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định')
         try:
             conv = ast_store.update_conversation(conv_id, **body)
         except KeyError as exc:
@@ -1014,7 +1036,7 @@ def create_daemon_app(
         ticket=request.headers.get('x-assistant-capability','')
         try:conv,turn,scope=assistant_production.verified_context(auth,ast_store,ticket,production=True)
         except PermissionError as exc:raise HTTPException(403,str(exc)) from exc
-        if not sandbox_state.get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định')
+        if not refresh_sandbox_state().get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định')
         body=await request.json();method=body.get('method');ident=body.get('id');params=body.get('params') or {}
         if method=='tools/list':return {'jsonrpc':'2.0','id':ident,'result':{'tools':vs_mcp.tool_definitions()+assistant_production.tool_definitions()}}
         if method!='tools/call' or params.get('name') not in assistant_production.MODELS:
