@@ -108,7 +108,8 @@ class ChromeChatGPTBridge:
         self.cancel_at = {}                     # job -> time a caller withdrew it (requests started before then stop)
         self.authenticated = False
         self.last_error = None
-        self.reasoning_effort = None  # 'high' once High reasoning was verified
+        self.target_effort = (os.getenv('VS_CHATGPT_EFFORT') or 'instant').strip().lower()
+        self.reasoning_effort = None  # verified effort ('instant' or 'high')
         self.images = ChatGPTImages(self, DATA_ROOT/'chatgpt-images')
         self.flow_images = FlowImages(self, DATA_ROOT/'flow-images')
         self.meta_images = MetaImages(self, DATA_ROOT/'meta-images')
@@ -395,29 +396,39 @@ class ChromeChatGPTBridge:
             await self.page_ready('__login__')
             return self.status()
 
-    async def ensure_high_effort(self, session, control_wait=None):
+    async def ensure_high_effort(self, session, control_wait=None, target=None):
+        effort = (target or getattr(self, 'target_effort', 'instant') or 'instant').strip().lower()
+        want_instant = effort != 'high'
         control_deadline = time.monotonic() + control_wait if control_wait is not None else None
         expression=r'''(() => {
           const visible=e=>{const r=e?.getBoundingClientRect();return !!r&&r.width>0&&r.height>0};
           const button=[...document.querySelectorAll('button')].find(e=>visible(e)&&e.getAttribute('aria-label')==='Select ChatGPT model');
           const label=button?.innerText||'';
           const thumb=[...document.querySelectorAll('[role="slider"][aria-valuemax]')].find(visible);
-          // 2026-12-08: the thumb's own parent has no size any more; the nearest drawn ancestor is the track, and the
-          // thumb alone is enough (the effort is stepped with the arrow keys, never by clicking the track).
           let track=thumb?.parentElement;
           while(track&&!visible(track))track=track.parentElement;
           const tr=thumb?(track||thumb).getBoundingClientRect():null;
           const b=button?.getBoundingClientRect();
           const value=thumb?Number(thumb.getAttribute('aria-valuenow')):null;
+          const min=thumb?Number(thumb.getAttribute('aria-valuemin')??0):null;
           const max=thumb?Number(thumb.getAttribute('aria-valuemax')):null;
-          return JSON.stringify({high:/\bHigh\b/i.test(label)||(value!==null&&max!==null&&value>=max),
+          const instantEl=[...document.querySelectorAll('[role="menuitem"],[role="menuitemradio"],button')].find(
+            e=>visible(e)&&e!==button&&/\bInstant\b/i.test(e.innerText||'')
+          );
+          const ir=instantEl?.getBoundingClientRect();
+          return JSON.stringify({
+            high:/\bHigh\b/i.test(label)||(value!==null&&max!==null&&value>=max),
+            instant:/\bInstant\b/i.test(label)||(value!==null&&min!==null&&value<=min),
             button:b?{x:b.x+b.width/2,y:b.y+b.height/2}:null,
-            slider:tr?{track:{x:tr.x,y:tr.y+tr.height/2,width:tr.width},value,max}:null});
+            instantItem:ir?{x:ir.x+ir.width/2,y:ir.y+ir.height/2}:null,
+            slider:tr?{track:{x:tr.x,y:tr.y+tr.height/2,width:tr.width},value,min,max}:null});
         })()'''
+        def is_verified(st):
+            return bool(st.get('instant')) if want_instant else bool(st.get('high'))
         async def state():
             if control_deadline is not None:
                 left=control_deadline-time.monotonic()
-                if left<=0:raise TimeoutError('High control did not appear within the allowed time')
+                if left<=0:raise TimeoutError(f'{effort.title()} control did not appear within the allowed time')
                 raw=await asyncio.wait_for(self.evaluate(session,expression),timeout=left)
             else:raw=await self.evaluate(session,expression)
             if isinstance(raw,str):
@@ -425,57 +436,71 @@ class ChromeChatGPTBridge:
                 except ValueError:pass
             return raw if isinstance(raw,dict) else {}
         current=await state()
-        # The composer appears before its model control does (fresh or just reloaded tab): wait for the control.
         appear=time.monotonic()+10
         if control_deadline is not None:appear=min(appear,control_deadline)
-        while not current.get('high') and not isinstance(current.get('button'),dict) and time.monotonic()<appear:
+        while not is_verified(current) and not isinstance(current.get('button'),dict) and time.monotonic()<appear:
             await asyncio.sleep(min(.5,max(0,appear-time.monotonic())))
             current=await state()
-        if current.get('high'):
-            self.reasoning_effort='high';return True
+        if is_verified(current):
+            self.reasoning_effort='instant' if want_instant else 'high';return True
         slider=None
-        # A tab that was opened behind another one may not draw the model menu at the first click: close the menu,
-        # bring the tab forward and click once more (still inside the compose turn, so no other tab is typing).
+        instant_item=None
         for attempt in range(2):
             button=current.get('button')
             if not isinstance(button,dict):
                 if control_wait is None:await self._close_menu(session)
-                raise RuntimeError('ChatGPT High reasoning control unavailable; no request sent')
+                raise RuntimeError(f'ChatGPT {effort.title()} reasoning control unavailable; no request sent')
             for kind in ('mousePressed','mouseReleased'):
                 await self.cdp.command('Input.dispatchMouseEvent',{'type':kind,'x':button['x'],'y':button['y'],'button':'left','clickCount':1},session=session)
             deadline=time.monotonic()+(3 if attempt==0 else 6)
             if control_deadline is not None:deadline=min(deadline,control_deadline)
             while time.monotonic()<deadline:
-                current=await state();slider=current.get('slider')
+                current=await state()
+                if want_instant and isinstance(current.get('instantItem'),dict):
+                    instant_item=current['instantItem'];break
+                slider=current.get('slider')
                 if isinstance(slider,dict) and isinstance(slider.get('track'),dict) and slider.get('max',0)>0:break
                 slider=None
                 await asyncio.sleep(min(.1,max(0,deadline-time.monotonic())))
-            if slider or attempt or control_deadline is not None and time.monotonic()>=control_deadline:break
+            if instant_item or slider or attempt or control_deadline is not None and time.monotonic()>=control_deadline:break
             await self._close_menu(session)
             try:await self.cdp.command('Page.bringToFront',{},session=session)
             except Exception:pass
             await asyncio.sleep(1)
             current=await state()
-            if current.get('high'):
-                self.reasoning_effort='high';return True
+            if is_verified(current):
+                self.reasoning_effort='instant' if want_instant else 'high';return True
+        if want_instant and isinstance(instant_item,dict):
+            control_deadline=None
+            for kind in ('mousePressed','mouseReleased'):
+                await self.cdp.command('Input.dispatchMouseEvent',{'type':kind,'x':instant_item['x'],'y':instant_item['y'],'button':'left','clickCount':1},session=session)
+            await asyncio.sleep(.25)
+            verified=await state()
+            if not is_verified(verified):
+                raise RuntimeError('ChatGPT Instant reasoning effort could not be verified; no request sent')
+            await self._close_menu(session)
+            self.reasoning_effort='instant';return True
         if not isinstance(slider,dict):
             if control_wait is None:await self._close_menu(session)
             raise RuntimeError('ChatGPT reasoning slider unavailable; no request sent')
-        control_deadline=None  # a visible control was found; finish setting it rather than cancelling halfway
-        # The slider ignores a click on its track (2026-11); step it with the arrow keys it announces.
-        # The arrow keys belong to the menu item holding the slider ("Power", 2026-12-08); the thumb itself is
-        # aria-hidden with tabindex -1, so focusing it would take the keys away from the item.
+        control_deadline=None
         await self.evaluate(session,"(t=>(t?.closest('[role=\"menuitem\"]')||t)?.focus())(document.querySelector('[role=\"slider\"][aria-valuemax]'))")
-        steps=max(1,int(slider.get('max') or 0)-int(slider.get('value') or 0))
+        if want_instant:
+            min_v=int(slider.get('min') or 0)
+            steps=max(1,int(slider.get('value') or 0)-min_v)
+            key_name,key_code='ArrowLeft',37
+        else:
+            steps=max(1,int(slider.get('max') or 0)-int(slider.get('value') or 0))
+            key_name,key_code='ArrowRight',39
         for _ in range(steps):
             for kind in ('keyDown','keyUp'):
-                await self.cdp.command('Input.dispatchKeyEvent',{'type':kind,'key':'ArrowRight','code':'ArrowRight','windowsVirtualKeyCode':39},session=session)
+                await self.cdp.command('Input.dispatchKeyEvent',{'type':kind,'key':key_name,'code':key_name,'windowsVirtualKeyCode':key_code},session=session)
             await asyncio.sleep(.15)
         verified=await state()
-        if not verified.get('high'):
-            raise RuntimeError('ChatGPT High reasoning effort could not be verified; no request sent')
+        if not is_verified(verified):
+            raise RuntimeError(f'ChatGPT {effort.title()} reasoning effort could not be verified; no request sent')
         await self._close_menu(session)
-        self.reasoning_effort='high';return True
+        self.reasoning_effort='instant' if want_instant else 'high';return True
 
     async def _close_menu(self, session):
         for kind in ('keyDown','keyUp'):
@@ -792,7 +817,8 @@ class ChromeChatGPTBridge:
                                  gemini_send_button_expression, correlate_gemini, parse_snapshot,
                                  gemini_chat_count_expression, gemini_new_chat_expression,
                                  gemini_click_send_expression, gemini_click_new_chat_expression,
-                                 new_chat_ready, canonical_gemini_text)
+                                 new_chat_ready, canonical_gemini_text, gemini_insert_prompt_expression,
+                                 gemini_reveal_json_expression)
         async with self.job_lock:
             record = self.journal.prepare(job, prompt_text, provider='gemini')
             if record['state'] == 'completed':
@@ -823,8 +849,12 @@ class ChromeChatGPTBridge:
                         raise RuntimeError('Gemini New chat did not reach a stable blank composer; no prompt sent')
                 elif not new_chat_ready(state):
                     raise RuntimeError('Exact Gemini New chat control unavailable; refusing to append to an old conversation')
-                wrapped = (marker + '\n' + prompt_text + '\nReturn exactly one JSON object with this envelope: '
-                           + json.dumps({'request_id': identifier, 'result': {'your_response': 'replace with the requested JSON object'}}, ensure_ascii=False))
+                wrapped = (marker + '\n' + prompt_text
+                           + '\nReturn exactly one valid JSON object with this envelope: '
+                           + json.dumps({'request_id': identifier, 'result': {'_videostudio_placeholder': 'replace with the requested JSON object'}}, ensure_ascii=False)
+                           + '\nPut the requested JSON object directly in result. Do not encode it as a string, '
+                           + 'do not keep _videostudio_placeholder, do not add a your_response wrapper, '
+                           + 'and do not add text outside the JSON object.')
                 if state.get('generating'):
                     raise RuntimeError('Gemini tab has an active response; no overwrite or send')
                 draft = canonical_gemini_text(state.get('draft') or '')
@@ -838,10 +868,7 @@ class ChromeChatGPTBridge:
                     for kind in ('mousePressed', 'mouseReleased'):
                         await self.cdp.command('Input.dispatchMouseEvent', {'type': kind, 'x': point['x'], 'y': point['y'], 'button': 'left', 'clickCount': 1}, session=session)
                     await asyncio.sleep(0.15)
-                    # execCommand goes through the editor's own input pipeline, so
-                    # Angular enables its Send control; Input.insertText often leaves
-                    # the model stale (text visible, no send arrow).
-                    inserted = await self.evaluate(session, "(()=>{const b=document.querySelector('rich-textarea [contenteditable=\"true\"],div[contenteditable=\"true\"][role=\"textbox\"]');if(!b)return 'NO_COMPOSER';b.focus();return document.execCommand('insertText',false,%s)?'INSERTED':'REFUSED'})()" % json.dumps(wrapped))
+                    inserted = await self.evaluate(session, gemini_insert_prompt_expression(wrapped))
                     typed = False
                     for _ in range(20):
                         await asyncio.sleep(.2)
@@ -880,7 +907,8 @@ class ChromeChatGPTBridge:
                 verify_deadline = time.monotonic() + 12
                 while time.monotonic() < verify_deadline:
                     check = parse_snapshot(await self.evaluate(session, gemini_snapshot_expression(identifier)))
-                    if any(t.get('role') == 'user' and marker in (t.get('text') or '') for t in check.get('turns', [])):
+                    if (any(t.get('role') == 'user' and marker in (t.get('text') or '') for t in check.get('turns', []))
+                            or not check.get('turns') and (check.get('chatText') or '').count(marker) == 1):
                         sent = True
                         break
                     await asyncio.sleep(.3)
@@ -903,6 +931,10 @@ class ChromeChatGPTBridge:
                     out = correlate_gemini(state, marker, identifier)
                 except ValueError:
                     raise IndeterminateRequest('Ambiguous Gemini transcript for this request; not resent')
+                if not out and not state.get('generating'):
+                    if await self.evaluate(session, gemini_reveal_json_expression()):
+                        await asyncio.sleep(.2)
+                        continue
                 if out:
                     text = out['text']
                     if text == previous:

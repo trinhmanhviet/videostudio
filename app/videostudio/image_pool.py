@@ -118,10 +118,13 @@ def match(scenes, pictures, ask):
     return fallback, 'round_robin'
 
 
-REFERENCE_MATCH_PROMPT = """Bạn đang chọn những cảnh CẦN DÙNG ảnh tư liệu/ảnh tham chiếu thật do chủ máy đính kèm cho video.
-Chỉ gán số thứ tự ảnh (0..{max_idx}) cho những cảnh thực sự nhắc đến hoặc cần hiển thị đúng đối tượng/tư liệu trong ảnh đó; các cảnh khác để null để AI vẽ bình thường.
+REFERENCE_MATCH_PROMPT = """Bạn đang chọn những cảnh CẦN DÙNG ảnh tư liệu/ảnh tham chiếu thật cho video.
+Quy tắc bắt buộc:
+- Cố gắng sử dụng HẾT tất cả các ảnh tư liệu (mỗi ảnh nên được gán ít nhất 1 lần vào cảnh phù hợp nhất).
+- HẠN CHẾ lặp lại cùng một ảnh ở nhiều cảnh khi có nhiều ảnh tư liệu; tuyệt đối tránh dùng lại cùng một ảnh ở hai cảnh liền nhau nếu có ảnh khác phù hợp.
+- Chỉ gán số thứ tự ảnh (0..{max_idx}) cho những cảnh phù hợp với đối tượng/bối cảnh/tư liệu trong ảnh đó; các cảnh khác để null để AI vẽ bình thường.
 
-Ảnh đính kèm (số thứ tự: mô tả [chế độ]):
+Ảnh tư liệu (số thứ tự: mô tả [chế độ]):
 {pictures}
 
 Cảnh (số thứ tự: lời đọc / nội dung hình):
@@ -158,20 +161,35 @@ def match_references(scenes, pictures, ask=None):
                 return chosen, 'chatgpt'
         except Exception:
             pass
-    # Deterministic fallback: keyword overlap between picture description and scene text
-    mapped = []
+    # Deterministic fallback: keyword overlap, prioritizing unused pictures and avoiding repeats
+    mapped = [None] * len(scenes)
+    used_counts = [0] * len(pictures)
     pic_tokens = [
         {w for w in re.findall(r'\w{3,}', (p.get('mo_ta') or '').lower())}
         for p in pictures
     ]
-    for s in scenes:
+    for si, s in enumerate(scenes):
         hay = (str(s.get('narration') or '') + ' ' + str(s.get('visual_prompt') or '')).lower()
-        best_i, best_score = None, 0
+        best_i, best_key = None, (0, 0, 0)
         for pi, toks in enumerate(pic_tokens):
             score = sum(1 for t in toks if t in hay)
-            if score > best_score:
-                best_i, best_score = pi, score
-        mapped.append(best_i if best_score >= 2 else None)
+            if score < 2:
+                continue
+            rank = (1 if used_counts[pi] == 0 else 0, score, -used_counts[pi])
+            if best_i is None or rank > best_key:
+                best_i, best_key = pi, rank
+        if best_i is not None and (used_counts[best_i] == 0 or len(pictures) == 1):
+            mapped[si] = best_i
+            used_counts[best_i] += 1
+    free_scenes = [i for i, m in enumerate(mapped) if m is None]
+    unused_pics = [pi for pi, cnt in enumerate(used_counts) if cnt == 0]
+    if unused_pics and free_scenes:
+        step = max(1, len(free_scenes) // len(unused_pics))
+        for k, pi in enumerate(unused_pics):
+            target_idx = free_scenes[min(k * step, len(free_scenes) - 1)]
+            if mapped[target_idx] is None:
+                mapped[target_idx] = pi
+                used_counts[pi] += 1
     if not any(m is not None for m in mapped):
         mapped[0] = 0
     return mapped, 'keyword_fallback'

@@ -274,7 +274,7 @@
     pendingUploads: [],           // [{artifact_id, label, sha256}]
     uploading: false,
     draftText: '',
-    selectedModel: '',
+    selectedModel: 'gemini-helium-low',
     mode: 'readonly',
     mobileSidebarOpen: false,
     returnRoute: 'queue',
@@ -388,7 +388,7 @@
     state.mode = conv.mode || 'readonly';
     const lastContext = [...(detail.events || [])].reverse().find(e=>e.kind==='user_message' && e.payload?.context)?.payload.context;
     state.attachedContext = conv.context || lastContext || (conv.scoped_job_id ? {job_id:conv.scoped_job_id} : null);
-    state.selectedModel = conv.model || state.selectedModel || '';
+    state.selectedModel = conv.model || state.selectedModel || 'gemini-helium-low';
     state.runStateByConv.set(convId, conv.run_state || 'idle');
 
     const evList = [];

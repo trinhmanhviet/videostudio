@@ -491,12 +491,14 @@ class Pipeline:
         self.exchanges=exchanges
         import threading
         self.context=threading.local()
-    def preflight(self,scope=None):
+    def preflight(self,scope=None,text_provider=None):
         engineering=bool(scope and scope==os.getenv('VS_ENGINEERING_SCOPE'))
         checks=[]
         def add(name,ok,detail):checks.append({'name':name,'ok':bool(ok),'detail':detail})
         local=lambda u:urlparse(u).hostname in ('127.0.0.1','localhost','::1')
         transport=os.getenv('VS_LLM_TRANSPORT','cdp')
+        if transport in ('cdp','gemini') and text_provider in ('chatgpt','gemini'):
+            transport='gemini' if text_provider=='gemini' else 'cdp'
         if transport in ('cdp','gemini'):
             cdp_ok=False
             try:
@@ -831,7 +833,7 @@ class Pipeline:
         if getattr(self,'store',None):self.store.log(j['id'],'plan','Đang phân tích ý tưởng và lập kế hoạch sản xuất...')
         transport=os.getenv('VS_LLM_TRANSPORT','cdp')
         scope=self.exchanges.for_job(j['id']) if transport in ('chrome','extension') and hasattr(self,'exchanges') else None
-        pf=self.preflight(scope)
+        pf=self.preflight(scope,text_provider=j['request'].get('text_provider','chatgpt'))
         if not pf['ready']:raise PermanentError('Preflight blocked: '+', '.join(x['name'] for x in pf['checks'] if not x['ok']))
         self.voices.selected(j['request']['voice_id'])
         mode=j['request'].get('workflow_mode')
@@ -2387,23 +2389,33 @@ class Pipeline:
             reference_mode='comfy_character_portraits'
             for ref in comfy_refs.values():assets.append(asset(Path(ref['portrait_path'])))
         attached_refs=[];attached_plan=[None]*len(scenes_items)
-        if provider=='comfy' and j.get('request',{}).get('reference_pool'):
+        active_ref_pool=j.get('request',{}).get('reference_pool')
+        if provider=='comfy' and not active_ref_pool and j.get('request',{}).get('workflow_mode') in ('research','provided_narration') and j.get('request',{}).get('content_style')!='meme':
+            try:
+                from .archival_images import ensure_archival_pool
+                from .story_editor import ask_chatgpt
+                active_ref_pool=ensure_archival_pool(j,scenes_items,ask_chatgpt=lambda prompt:ask_chatgpt(j['id']+'-archival-topics',prompt,attempts=1))
+                if active_ref_pool and getattr(self,'store',None):
+                    self.store.log(j['id'],'images',f'Đã tự động tải ảnh tư liệu thật (pool {active_ref_pool[:8]}).')
+            except Exception:
+                active_ref_pool=None
+        if provider=='comfy' and active_ref_pool:
             from .image_pool import load_pool,compose as compose_pool_image,match_references
-            try:attached_refs=load_pool(j['request']['reference_pool'])
+            try:attached_refs=load_pool(active_ref_pool)
             except (ValueError,OSError):attached_refs=[]
             if attached_refs:
                 ref_plan_path=Path(j['output'])/'reference-pool-match.json'
                 ref_plan=json.loads(ref_plan_path.read_text(encoding='utf8')) if ref_plan_path.is_file() else {}
                 ref_key=[p['file'] for p in attached_refs]
                 if (
-                    ref_plan.get('pool')!=j['request']['reference_pool']
+                    ref_plan.get('pool')!=active_ref_pool
                     or ref_plan.get('pictures')!=ref_key
                     or len(ref_plan.get('chon',[]))!=len(scenes_items)
                 ):
                     check()
                     from .story_editor import ask_chatgpt
                     chosen,by=match_references(scenes_items,attached_refs,lambda prompt:ask_chatgpt(j['id']+'-ref-match',prompt,attempts=2))
-                    ref_plan={'pool':j['request']['reference_pool'],'pictures':ref_key,'chon':chosen,'by':by}
+                    ref_plan={'pool':active_ref_pool,'pictures':ref_key,'chon':chosen,'by':by}
                     tmp_ref=ref_plan_path.with_suffix('.part');tmp_ref.write_text(json.dumps(ref_plan),encoding='utf8');tmp_ref.replace(ref_plan_path)
                 attached_plan=ref_plan['chon']
                 for r_idx,r_pic in enumerate(attached_refs):

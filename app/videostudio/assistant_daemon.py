@@ -37,6 +37,7 @@ from .core import Store
 from . import assistant_production
 
 _MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,80}$")
+DEFAULT_ASSISTANT_MODEL = (os.getenv("VS_ASSISTANT_DEFAULT_MODEL") or "gemini-helium-low").strip()
 _SCENE_MENTION_RE = re.compile(r"(?i)\b(?:cảnh|canh|scene)\s*#?\s*(\d{1,4})\b")
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
 
@@ -342,8 +343,9 @@ class AgyCliEngine:
         ]
         if external_conversation_id and str(external_conversation_id).strip():
             cmd.extend(["--conversation", str(external_conversation_id).strip()])
-        if model and str(model).strip():
-            cmd.extend(["--model", str(model).strip()])
+        effective_model = (str(model).strip() if model else "") or DEFAULT_ASSISTANT_MODEL
+        if effective_model:
+            cmd.extend(["--model", effective_model])
         return ws, cmd
 
     def _snapshot_scene_images(self, ws: Path, scene_qa: dict) -> list[dict]:
@@ -921,7 +923,7 @@ def create_daemon_app(
         if mode=='production' and not refresh_sandbox_state().get('enforced'):raise HTTPException(403,'Sandbox chưa được kiểm định; hiện chỉ cho phép đọc')
         conv = ast_store.create_conversation(
             title=body.get("title") or "Cuộc trò chuyện mới",
-            model=body.get("model") or "",
+            model=body.get("model") or DEFAULT_ASSISTANT_MODEL,
             mode=mode,
             scoped_job_id=body.get("scoped_job_id"),
             context=body.get("context"),
